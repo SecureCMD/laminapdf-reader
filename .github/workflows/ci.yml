@@ -45,7 +45,8 @@ jobs:
       matrix:
         include:
           - { compiler: gcc, cc: gcc, cxx: g++, preset: release }
-          - { compiler: clang-asan, cc: clang, cxx: clang++, preset: asan }
+          # Sanitizers with GCC: engine v0.4.0 does not build with Clang and libstdc++ 14.
+          - { compiler: gcc-asan, cc: gcc, cxx: g++, preset: asan }
     steps:
       - uses: actions/checkout@v5
         with:
