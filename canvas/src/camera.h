@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright SECURE CODE METADYNAMICS SL
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The viewport over the layout and the gestures that move it: pan, pinch zoom around the fingers, and
+// fling with exponential decay. Screen units are device pixels; zoom is device pixels per point.
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "geometry.h"
+#include "layout.h"
+
+namespace lpr::canvas {
+
+struct Pointer {
+    int32_t id;
+    double x, y;
+};
+
+class Camera {
+public:
+    // Tunables (per-device profiles will set them).
+    double flingTau = 0.35;        // seconds for the speed to fall to 1/e
+    double flingMinSpeed = 60.0;   // px/s: slower releases do not fling
+    double flingStopSpeed = 12.0;  // px/s: a fling ends below this
+    double maxZoom = 24.0;         // px per point
+    double minZoomFactor = 0.5;    // of the fit-width zoom
+    double tapSlop = 8.0;          // px a finger may move and still tap
+    double tapMaxTime = 0.25;      // s from down to up for a tap
+    double doubleTapTime = 0.30;   // s between the two taps
+    double doubleTapSlop = 40.0;   // px between the two taps
+    double doubleTapZoom = 2.5;    // of the fit-width zoom
+    double zoomDuration = 0.22;    // s of the double-tap zoom animation
+
+    void setLayout(const Layout* layout) { layout_ = layout; }
+    void resize(int w, int h);
+    void fitWidth();  // zoom to the layout's width, at the top
+
+    // Input. Every call gives the pointers that are down after the event; time in seconds.
+    void touch(const std::vector<Pointer>& pointers, double t, bool cancelled);
+    // Advances animations to time t (seconds). Returns true while one is running.
+    bool advance(double t);
+    bool animating() const { return flinging_ || zooming_; }
+    // Double tap: zoom in around the point, or back to the page width when already zoomed in.
+    void doubleTap(double sx, double sy, double t);
+
+    double zoom() const { return zoom_; }
+    double x() const { return x_; }  // document point at the left edge of the screen
+    double y() const { return y_; }  // document point at the top edge of the screen
+    int viewWidth() const { return vw_; }
+    int viewHeight() const { return vh_; }
+    Rect visible() const { return {x_, y_, vw_ / zoom_, vh_ / zoom_}; }
+    double fitWidthZoom() const;
+    // Velocity of the scroll in document points per second (for prefetch); 0 at rest.
+    double velocityY() const { return flinging_ ? -vy_ / zoom_ : 0; }
+
+    // For tests and commands.
+    void set(double x, double y, double zoom);
+    void zoomAround(double factor, double sx, double sy);
+    void panBy(double dxPx, double dyPx);
+
+private:
+    struct Sample {
+        double t, x, y;
+    };
+    void clamp();
+    void resetGestureReference(const std::vector<Pointer>& p);
+    static void centroid(const std::vector<Pointer>& p, double* cx, double* cy, double* spread);
+
+    const Layout* layout_ = nullptr;
+    int vw_ = 1, vh_ = 1;
+    double x_ = 0, y_ = 0, zoom_ = 1;
+
+    size_t lastCount_ = 0;
+    double refCx_ = 0, refCy_ = 0, refSpread_ = 0;
+    std::vector<Sample> samples_;
+
+    bool flinging_ = false;
+    double vx_ = 0, vy_ = 0, lastT_ = 0;  // fling velocity in px/s (screen motion)
+
+    // Tap detection.
+    double downT_ = 0, downX_ = 0, downY_ = 0;
+    bool moved_ = false;
+    size_t maxCount_ = 0;
+    double lastTapT_ = -1, lastTapX_ = 0, lastTapY_ = 0;
+
+    // Animated zoom around a screen point.
+    bool zooming_ = false;
+    double zoomT0_ = 0, zoomFrom_ = 1, zoomTo_ = 1, zoomSx_ = 0, zoomSy_ = 0, zoomDocX_ = 0, zoomDocY_ = 0;
+};
+
+}  // namespace lpr::canvas
