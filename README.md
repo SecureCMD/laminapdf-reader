@@ -17,7 +17,7 @@ A fast PDF reader for Android, iOS, iPadOS, macOS, Windows and Linux, built on t
 | `android/` | Android app (Kotlin, Jetpack Compose) |
 | `windows/` | Windows app (WinUI 3) |
 | `linux/` | Linux app (GTK 4, libadwaita) |
-| `design/` | Design tokens and their generators for each platform |
+| `design/` | Theme resources for each platform |
 | `l10n/` | Source strings and their generators for each platform |
 | `external/laminapdf/` | The LaminaPDF engine (git submodule) |
 | `tests/`, `tools/` | Tests and development tools |
@@ -29,6 +29,19 @@ Directories appear as their first code lands.
 ```sh
 git clone --recurse-submodules https://github.com/SecureCMD/laminapdf-reader.git
 ```
+
+## Building the core
+
+Requires CMake 3.24 or later and a C++20 compiler.
+
+```sh
+cmake --preset release
+cmake --build --preset release
+ctest --preset release
+```
+
+The `debug` and `asan` (AddressSanitizer and UndefinedBehaviorSanitizer) presets work the same way. The
+platform apps build with their own tools and are added as they land.
 
 ## Licence
 
