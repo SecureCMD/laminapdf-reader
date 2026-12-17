@@ -30,6 +30,12 @@ public:
     double flingStopSpeed = 12.0;  // px/s: a fling ends below this
     double maxZoom = 24.0;         // px per point
     double minZoomFactor = 0.5;    // of the fit-width zoom
+    double tapSlop = 8.0;          // px a finger may move and still tap
+    double tapMaxTime = 0.25;      // s from down to up for a tap
+    double doubleTapTime = 0.30;   // s between the two taps
+    double doubleTapSlop = 40.0;   // px between the two taps
+    double doubleTapZoom = 2.5;    // of the fit-width zoom
+    double zoomDuration = 0.22;    // s of the double-tap zoom animation
 
     void setLayout(const Layout* layout) { layout_ = layout; }
     void resize(int w, int h);
@@ -39,7 +45,9 @@ public:
     void touch(const std::vector<Pointer>& pointers, double t, bool cancelled);
     // Advances animations to time t (seconds). Returns true while one is running.
     bool advance(double t);
-    bool animating() const { return flinging_; }
+    bool animating() const { return flinging_ || zooming_; }
+    // Double tap: zoom in around the point, or back to the page width when already zoomed in.
+    void doubleTap(double sx, double sy, double t);
 
     double zoom() const { return zoom_; }
     double x() const { return x_; }  // document point at the left edge of the screen
@@ -74,6 +82,16 @@ private:
 
     bool flinging_ = false;
     double vx_ = 0, vy_ = 0, lastT_ = 0;  // fling velocity in px/s (screen motion)
+
+    // Tap detection.
+    double downT_ = 0, downX_ = 0, downY_ = 0;
+    bool moved_ = false;
+    size_t maxCount_ = 0;
+    double lastTapT_ = -1, lastTapX_ = 0, lastTapY_ = 0;
+
+    // Animated zoom around a screen point.
+    bool zooming_ = false;
+    double zoomT0_ = 0, zoomFrom_ = 1, zoomTo_ = 1, zoomSx_ = 0, zoomSy_ = 0, zoomDocX_ = 0, zoomDocY_ = 0;
 };
 
 }  // namespace lpr::canvas

@@ -93,8 +93,32 @@ void Camera::resetGestureReference(const std::vector<Pointer>& p) {
 void Camera::touch(const std::vector<Pointer>& p, double t, bool cancelled) {
     if (cancelled) {
         flinging_ = false;
+        lastTapT_ = -1;
         resetGestureReference({});
         return;
+    }
+    if (!p.empty() && lastCount_ == 0) {
+        // A new gesture: stop animations and start tap detection.
+        zooming_ = false;
+        downT_ = t;
+        downX_ = p[0].x;
+        downY_ = p[0].y;
+        moved_ = false;
+        maxCount_ = 0;
+    }
+    maxCount_ = std::max(maxCount_, p.size());
+    if (!p.empty() && std::hypot(p[0].x - downX_, p[0].y - downY_) > tapSlop) moved_ = true;
+    if (p.empty() && lastCount_ > 0 && maxCount_ == 1 && !moved_ && t - downT_ <= tapMaxTime) {
+        if (lastTapT_ >= 0 && t - lastTapT_ <= doubleTapTime &&
+            std::hypot(downX_ - lastTapX_, downY_ - lastTapY_) <= doubleTapSlop) {
+            lastTapT_ = -1;
+            resetGestureReference({});
+            doubleTap(downX_, downY_, t);
+            return;
+        }
+        lastTapT_ = t;
+        lastTapX_ = downX_;
+        lastTapY_ = downY_;
     }
     if (p.empty()) {
         // Release: fling with the velocity of the last ~80 ms of motion.
@@ -140,7 +164,31 @@ void Camera::touch(const std::vector<Pointer>& p, double t, bool cancelled) {
     if (samples_.size() > 32) samples_.erase(samples_.begin(), samples_.begin() + 16);
 }
 
+void Camera::doubleTap(double sx, double sy, double t) {
+    const double fit = fitWidthZoom();
+    flinging_ = false;
+    zoomFrom_ = zoom_;
+    zoomTo_ = zoom_ < fit * (1 + doubleTapZoom) / 2 ? std::min(maxZoom, fit * doubleTapZoom) : fit;
+    zoomSx_ = sx;
+    zoomSy_ = sy;
+    zoomDocX_ = x_ + sx / zoom_;
+    zoomDocY_ = y_ + sy / zoom_;
+    zoomT0_ = t;
+    zooming_ = true;
+}
+
 bool Camera::advance(double t) {
+    if (zooming_) {
+        const double u = zoomDuration > 0 ? std::clamp((t - zoomT0_) / zoomDuration, 0.0, 1.0) : 1.0;
+        const double e = 1 - (1 - u) * (1 - u) * (1 - u);  // ease out
+        // Interpolate in log space so that the speed of zooming looks even.
+        zoom_ = std::exp(std::log(zoomFrom_) + (std::log(zoomTo_) - std::log(zoomFrom_)) * e);
+        x_ = zoomDocX_ - zoomSx_ / zoom_;
+        y_ = zoomDocY_ - zoomSy_ / zoom_;
+        clamp();
+        if (u >= 1) zooming_ = false;
+        return zooming_;
+    }
     if (!flinging_) return false;
     const double dt = std::clamp(t - lastT_, 0.0, 0.1);
     lastT_ = t;

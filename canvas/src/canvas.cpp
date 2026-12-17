@@ -266,6 +266,8 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
     // Touch slop and fling thresholds scale with the screen density.
     c->camera.flingMinSpeed *= c->options.density;
     c->camera.flingStopSpeed *= c->options.density;
+    c->camera.tapSlop *= c->options.density;
+    c->camera.doubleTapSlop *= c->options.density;
     *out = c;
     return LPR_OK;
 }

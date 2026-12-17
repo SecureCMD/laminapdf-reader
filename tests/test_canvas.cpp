@@ -227,6 +227,54 @@ TEST_CASE("fling decays and stops") {
     CHECK(c.y() > start + 0.8 * 2000 * c.flingTau / 2.0);
 }
 
+TEST_CASE("double tap zooms in around the point and back out") {
+    Layout l = threePages();
+    Camera c;
+    c.setLayout(&l);
+    c.resize(1000, 800);
+    const double fit = c.zoom();
+    const double docX = c.x() + 300 / fit, docY = c.y() + 200 / fit;
+    double t = 1;
+    auto tap = [&](double x, double y) {
+        c.touch({{1, x, y}}, t, false);
+        t += 0.05;
+        c.touch({}, t, false);
+        t += 0.1;
+    };
+    tap(300, 200);
+    CHECK(!c.animating());
+    tap(300, 200);
+    CHECK(c.animating());
+    for (int i = 0; i < 60 && c.animating(); ++i) c.advance(t += 1.0 / 60);
+    CHECK(!c.animating());
+    CHECK(near(c.zoom(), fit * c.doubleTapZoom, 1e-9));
+    CHECK(near(c.x() + 300 / c.zoom(), docX, 1e-6));
+    CHECK(near(c.y() + 200 / c.zoom(), docY, 1e-6));
+    t += 1;
+    tap(500, 400);
+    tap(500, 400);
+    for (int i = 0; i < 60 && c.animating(); ++i) c.advance(t += 1.0 / 60);
+    CHECK(near(c.zoom(), fit, 1e-9));
+}
+
+TEST_CASE("slow or moving taps are not a double tap") {
+    Layout l = threePages();
+    Camera c;
+    c.setLayout(&l);
+    c.resize(1000, 800);
+    const double fit = c.zoom();
+    c.touch({{1, 300, 200}}, 0, false);
+    c.touch({}, 0.05, false);
+    c.touch({{1, 300, 200}}, 0.6, false);  // too late
+    c.touch({}, 0.65, false);
+    CHECK(!c.animating());
+    c.touch({{1, 300, 200}}, 0.7, false);
+    c.touch({{1, 300, 260}}, 0.72, false);  // moved: a drag (it may fling, but must not zoom)
+    c.touch({}, 0.74, false);
+    for (double t = 0.75; t < 3 && c.animating(); t += 1.0 / 60) c.advance(t);
+    CHECK(near(c.zoom(), fit));
+}
+
 TEST_CASE("cancel stops a gesture without a fling") {
     Layout l = threePages();
     Camera c;
