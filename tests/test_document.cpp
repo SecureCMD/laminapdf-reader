@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -127,11 +128,11 @@ TEST_CASE("summary of a file on disk") {
     Core c;
     const auto path = std::filesystem::temp_directory_path() / "lpr_test_summary.pdf";
     const std::string bytes = makePdf(5);
-    std::FILE* f = std::fopen(path.string().c_str(), "wb");
-    CHECK(f != nullptr);
-    if (!f) return;
-    std::fwrite(bytes.data(), 1, bytes.size(), f);
-    std::fclose(f);
+    {
+        std::ofstream f(path, std::ios::binary);
+        CHECK(f.good());
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
 
     lpr_document_summary s;
     lpr_document_summary_init(&s);
