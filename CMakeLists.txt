@@ -36,6 +36,7 @@ set(LAMINA_WERROR ${LPR_WERROR} CACHE BOOL "" FORCE)
 add_subdirectory(external/laminapdf EXCLUDE_FROM_ALL)
 
 add_subdirectory(core)
+add_subdirectory(canvas)
 
 if(LPR_TESTS)
   enable_testing()

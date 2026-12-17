@@ -16,36 +16,11 @@
 #include <vector>
 
 #include "check.h"
+#include "pdf_fixture.h"
+
+using lpr::test::makePdf;
 
 namespace {
-
-// A synthetic PDF with the given number of empty pages and a correct cross-reference table.
-std::string makePdf(int pages, const std::string& title = "Test") {
-    std::vector<std::string> objs;
-    objs.push_back("<< /Type /Catalog /Pages 2 0 R >>");
-    std::string kids;
-    for (int i = 0; i < pages; ++i) kids += std::to_string(4 + i) + " 0 R ";
-    objs.push_back("<< /Type /Pages /Count " + std::to_string(pages) + " /Kids [" + kids + "] >>");
-    objs.push_back("<< /Title (" + title + ") >>");
-    for (int i = 0; i < pages; ++i) objs.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>");
-
-    std::string out = "%PDF-1.7\n";
-    std::vector<size_t> offsets;
-    for (size_t i = 0; i < objs.size(); ++i) {
-        offsets.push_back(out.size());
-        out += std::to_string(i + 1) + " 0 obj\n" + objs[i] + "\nendobj\n";
-    }
-    const size_t xref = out.size();
-    out += "xref\n0 " + std::to_string(objs.size() + 1) + "\n0000000000 65535 f \n";
-    for (size_t off : offsets) {
-        char line[24];
-        std::snprintf(line, sizeof line, "%010zu 00000 n \n", off);
-        out += line;
-    }
-    out += "trailer\n<< /Size " + std::to_string(objs.size() + 1) + " /Root 1 0 R /Info 3 0 R >>\nstartxref\n" +
-           std::to_string(xref) + "\n%%EOF\n";
-    return out;
-}
 
 struct Core {
     lpr_core* core = nullptr;

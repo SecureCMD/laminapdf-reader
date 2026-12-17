@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright SECURE CODE METADYNAMICS SL
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The thin interface between the compositor and a graphics API. Rectangles are in device pixels with the
+// origin at the top left of the canvas.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+namespace lpr::canvas {
+
+class Backend {
+public:
+    virtual ~Backend() = default;
+    // Pixels are LP_PIXEL_NATIVE (premultiplied), stride width * 4. Returns 0 on failure.
+    virtual uint32_t createTexture(int width, int height, const void* pixels) = 0;
+    virtual void destroyTexture(uint32_t texture) = 0;
+    // Forget every GPU object without calling the graphics API (the context is gone).
+    virtual void contextLost() = 0;
+    virtual void begin(int width, int height, uint32_t argb) = 0;
+    virtual void fillRect(int x, int y, int w, int h, uint32_t argb) = 0;
+    virtual void drawTexture(uint32_t texture, int x, int y, int w, int h) = 0;
+    virtual void end() = 0;
+};
+
+std::unique_ptr<Backend> createGlesBackend();  // nullptr where OpenGL ES is not built
+
+}  // namespace lpr::canvas

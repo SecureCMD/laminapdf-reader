@@ -40,8 +40,19 @@ cmake --build --preset release
 ctest --preset release
 ```
 
-The `debug` and `asan` (AddressSanitizer and UndefinedBehaviorSanitizer) presets work the same way. The
-platform apps build with their own tools and are added as they land.
+The `debug` and `asan` (AddressSanitizer and UndefinedBehaviorSanitizer) presets work the same way.
+
+## Building the Android app
+
+Requires JDK 17 and the Android SDK (the build installs the NDK and CMake versions it needs).
+
+```sh
+cd android
+./gradlew assembleDebug
+```
+
+Debug builds compile the native code optimised, so that performance can be measured on them. Other platform
+apps are added as they land.
 
 ## Licence
 

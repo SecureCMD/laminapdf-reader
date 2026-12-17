@@ -9,6 +9,8 @@
 
 #include <laminapdf/laminapdf.h>
 
+#include "core_internal.h"
+
 #include <cstring>
 #include <new>
 
@@ -51,6 +53,14 @@ lpr_status summarize(lp_document* doc, lpr_document_summary* out) {
 }  // namespace
 
 extern "C" {
+
+lp_context* lpr_core_engine(lpr_core* core) {
+    return core ? core->engine : nullptr;
+}
+
+lpr_status lpr_status_from_engine(lp_status s) {
+    return fromEngine(s);
+}
 
 const char* lpr_version_string(void) {
     return LPR_VERSION_STRING;
