@@ -1,0 +1,41 @@
+# Internal material — never published (a symlink: no trailing slash)
+/private
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors / IDEs
+.idea/
+.vscode/
+.vs/
+*.swp
+*.iml
+*.user
+xcuserdata/
+
+# Secrets & signing
+.env
+.env.*
+*.keystore
+*.jks
+*.p8
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+local.properties
+keystore.properties
+
+# Build outputs & caches
+/build/
+/build*/
+/out/
+/dist/
+CMakeUserPresets.json
+.gradle/
+.cxx/
+.externalNativeBuild/
+DerivedData/
+*.xcarchive

@@ -1,0 +1,3 @@
+[submodule "external/laminapdf"]
+	path = external/laminapdf
+	url = https://github.com/SecureCMD/laminapdf.git

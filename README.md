@@ -1,0 +1,41 @@
+# LaminaPDF Reader
+
+A fast PDF reader for Android, iOS, iPadOS, macOS, Windows and Linux, built on the
+[LaminaPDF](https://github.com/SecureCMD/laminapdf) engine.
+
+**Status:** early development. Nothing is ready to use yet.
+
+## Repository layout
+
+| Directory | Contents |
+|---|---|
+| `core/` | Shared C++ application core: documents, view state, settings, search and annotation models, AI assistant, MCP server |
+| `canvas/` | Shared document canvas: layout, gestures and drawing |
+| `hal/` | Hardware detection and per-device tuning profiles |
+| `modules/` | Optional integrations loaded at run time when the device supports them |
+| `apple/` | iOS, iPadOS and macOS app (SwiftUI) |
+| `android/` | Android app (Kotlin, Jetpack Compose) |
+| `windows/` | Windows app (WinUI 3) |
+| `linux/` | Linux app (GTK 4, libadwaita) |
+| `design/` | Design tokens and their generators for each platform |
+| `l10n/` | Source strings and their generators for each platform |
+| `external/laminapdf/` | The LaminaPDF engine (git submodule) |
+| `tests/`, `tools/` | Tests and development tools |
+
+Directories appear as their first code lands.
+
+## Getting the source
+
+```sh
+git clone --recurse-submodules https://github.com/SecureCMD/laminapdf-reader.git
+```
+
+## Licence
+
+Copyright © SECURE CODE METADYNAMICS SL.
+
+LaminaPDF Reader is distributed under the Mozilla Public License 2.0. See [`LICENSE`](LICENSE).
+The LaminaPDF engine is distributed under the MIT licence.
+
+"LaminaPDF" and the LaminaPDF logo identify the official apps. Modified versions must use a different
+name and icon.
