@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright SECURE CODE METADYNAMICS SL
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+package com.laminapdf.reader
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** Reading settings of this device, kept in its preferences. Observable from Compose. */
+class ReaderSettings(context: Context) {
+    private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+
+    var epaperMode by intPref("epaper_mode", MODE_AUTO)
+    var fullRefreshEvery by intPref("full_refresh_every", 8)
+    var turnWith by intPref("turn_with", TURN_BOTH)
+    var textDarkness by intPref("text_darkness", 1)
+    var paged by boolPref("paged", true)
+    var showPageNumber by boolPref("show_page_number", true)
+
+    /** E-paper mode in effect: detected, or forced either way. */
+    val epaper: Boolean
+        get() = when (epaperMode) {
+            MODE_ON -> true
+            MODE_OFF -> false
+            else -> Epaper.detected
+        }
+
+    private fun intPref(key: String, default: Int) = object {
+        val state = mutableIntStateOf(prefs.getInt(key, default))
+        operator fun getValue(owner: Any?, property: Any?): Int = state.intValue
+        operator fun setValue(owner: Any?, property: Any?, value: Int) {
+            state.intValue = value
+            prefs.edit().putInt(key, value).apply()
+        }
+    }
+
+    private fun boolPref(key: String, default: Boolean) = object {
+        val state = mutableStateOf(prefs.getBoolean(key, default))
+        operator fun getValue(owner: Any?, property: Any?): Boolean = state.value
+        operator fun setValue(owner: Any?, property: Any?, value: Boolean) {
+            state.value = value
+            prefs.edit().putBoolean(key, value).apply()
+        }
+    }
+
+    companion object {
+        const val MODE_AUTO = 0
+        const val MODE_ON = 1
+        const val MODE_OFF = 2
+        const val TURN_BOTH = 0
+        const val TURN_TAPS = 1
+        const val TURN_KEYS = 2
+    }
+}

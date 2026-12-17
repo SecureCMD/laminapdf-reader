@@ -6,4 +6,4 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Called from native code.
--keep class com.laminapdf.reader.NativeCanvas { void requestFrame(); }
+-keep class com.laminapdf.reader.NativeCanvas { void requestFrame(); void onEvent(int, int); }

@@ -14,20 +14,20 @@
 
 namespace lpr::test {
 
-// A synthetic PDF with a correct cross-reference table. Each page is width x height points; when
-// 'content' is not empty every page draws it.
+// A synthetic PDF with a correct cross-reference table. Each page is width x height points (the first one
+// firstWidth wide when that is given); when 'content' is not empty every page draws it.
 inline std::string makePdf(int pages, const std::string& title = "Test", double width = 612, double height = 792,
-                           const std::string& content = "") {
+                           const std::string& content = "", double firstWidth = 0) {
     std::vector<std::string> objs;
     objs.push_back("<< /Type /Catalog /Pages 2 0 R >>");
     std::string kids;
     for (int i = 0; i < pages; ++i) kids += std::to_string(4 + i) + " 0 R ";
     objs.push_back("<< /Type /Pages /Count " + std::to_string(pages) + " /Kids [" + kids + "] >>");
     objs.push_back("<< /Title (" + title + ") >>");
-    const std::string box = "/MediaBox [0 0 " + std::to_string(width) + " " + std::to_string(height) + "]";
+    auto box = [&](double w) { return "/MediaBox [0 0 " + std::to_string(w) + " " + std::to_string(height) + "]"; };
     const int contentObj = 4 + pages;
     for (int i = 0; i < pages; ++i)
-        objs.push_back("<< /Type /Page /Parent 2 0 R " + box +
+        objs.push_back("<< /Type /Page /Parent 2 0 R " + box(i == 0 && firstWidth > 0 ? firstWidth : width) +
                        (content.empty() ? std::string() : " /Contents " + std::to_string(contentObj) + " 0 R") + " >>");
     if (!content.empty())
         objs.push_back("<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "\nendstream");
