@@ -385,7 +385,7 @@ void lpr_canvas_zoom_by(lpr_canvas* c, float factor) {
 }
 
 void lpr_canvas_fit(lpr_canvas* c) {
-    if (c) command(c, [&](Camera& cam) { cam.paged() ? cam.fitPage() : cam.fitWidth(); });
+    if (c) command(c, [&](Camera& cam) { cam.paged() ? cam.fitPage() : cam.fitWidthKeeping(0.5); });
 }
 
 int lpr_canvas_current_page(lpr_canvas* c) {

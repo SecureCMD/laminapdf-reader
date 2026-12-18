@@ -188,6 +188,31 @@ TEST_CASE("camera fits width and clamps") {
     CHECK(near(c.y(), l.height() - 800 / c.zoom()));
 }
 
+TEST_CASE("fit keeps the place being read, and a width change keeps the page fitted") {
+    Layout l = threePages();
+    Camera c;
+    c.setLayout(&l);
+    c.resize(1000, 800);
+    const double fit = c.zoom();
+    // Zoomed in further down the document: fit comes back to the width around the same point.
+    c.set(100, 900, 2 * fit);
+    const double docY = c.y() + 400 / c.zoom();
+    c.fitWidthKeeping(0.5);
+    CHECK(near(c.zoom(), fit));
+    CHECK(near(c.x(), 0));
+    CHECK(near(c.y() + 400 / c.zoom(), docY, 1e-6));
+    // A narrower view (a sidebar opens) at fit width: fitted again, the top line stays.
+    const double top = c.y();
+    c.resize(700, 800);
+    CHECK(near(c.zoom(), 700 / l.width()));
+    CHECK(near(c.y(), top, 1e-6));
+    // Not at fit width: the zoom stays.
+    c.set(0, top, 2 * c.zoom());
+    const double z = c.zoom();
+    c.resize(1000, 800);
+    CHECK(near(c.zoom(), z));
+}
+
 TEST_CASE("pinch keeps the point under the fingers") {
     Layout l = threePages();
     Camera c;

@@ -52,6 +52,8 @@ public:
     void setLayout(const Layout* layout) { layout_ = layout; }
     void resize(int w, int h);
     void fitWidth();  // zoom to the layout's width, at the top
+    // Zoom to the layout's width keeping the document point at this height of the screen (0 top, 1 bottom).
+    void fitWidthKeeping(double screenFraction);
 
     // Reading mode. Switching keeps the page at the top of the screen.
     void setPaged(bool paged);
