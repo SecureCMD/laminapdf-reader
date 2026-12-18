@@ -65,6 +65,14 @@ final class NativeCanvas: @unchecked Sendable {
     var currentPage: Int { Int(lpr_canvas_current_page(handle)) }
     func goTo(page: Int, y: Float) { lpr_canvas_go_to(handle, Int32(page), y) }
     func fit() { lpr_canvas_fit(handle) }
+    func goTo(page: Int) { lpr_canvas_go_to_page(handle, Int32(page)) }
+    /// Forward (positive) or back in reading order: a screen when continuous, a step or a page when paged.
+    func turn(_ delta: Int) { lpr_canvas_turn(handle, Int32(delta)) }
+    func zoom(by factor: Float) { lpr_canvas_zoom_by(handle, factor) }
+    /// Pixels of the view.
+    func zoom(by factor: Float, atX x: Float, y: Float) { lpr_canvas_zoom_at(handle, factor, x, y) }
+    /// Pixels, positive towards the right and the bottom of the document.
+    func scroll(dx: Float, dy: Float) { lpr_canvas_scroll(handle, dx, dy) }
 
     /// How pages are laid out; keeps the page being read.
     func setLayout(_ layout: PageLayout) {

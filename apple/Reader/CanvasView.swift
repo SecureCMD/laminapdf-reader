@@ -100,6 +100,7 @@ final class CanvasUIView: UIView {
         loop?.stop()
         self.canvas = canvas
         isMultipleTouchEnabled = true
+        addPointerGestures()
         metalLayer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
         metalLayer.isOpaque = true
         let loop = RenderLoop(canvas: canvas, layer: metalLayer)
@@ -118,6 +119,98 @@ final class CanvasUIView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if let scale = window?.screen.scale { metalLayer.contentsScale = scale }
+        if window != nil { becomeFirstResponder() }
+    }
+
+    // MARK: keyboard
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    private static let lineStep: Float = 48  // points per arrow press
+
+    override var keyCommands: [UIKeyCommand]? {
+        func key(_ input: String, _ flags: UIKeyModifierFlags = [], _ title: String? = nil) -> UIKeyCommand {
+            let c = UIKeyCommand(title: title ?? "", action: #selector(keyPressed(_:)), input: input, modifierFlags: flags)
+            c.wantsPriorityOverSystemBehavior = true
+            if title == nil { c.attributes = .hidden }
+            return c
+        }
+        return [
+            key(UIKeyCommand.inputDownArrow), key(UIKeyCommand.inputUpArrow),
+            key(UIKeyCommand.inputLeftArrow), key(UIKeyCommand.inputRightArrow),
+            key(UIKeyCommand.inputPageDown), key(UIKeyCommand.inputPageUp), key(" "), key(" ", .shift),
+            key(UIKeyCommand.inputHome), key(UIKeyCommand.inputEnd),
+            key(UIKeyCommand.inputDownArrow, .command), key(UIKeyCommand.inputUpArrow, .command),
+            key("+", .command, String(localized: "Zoom In")), key("=", .command),
+            key("-", .command, String(localized: "Zoom Out")), key("0", .command, String(localized: "Fit")),
+        ]
+    }
+
+    @objc private func keyPressed(_ command: UIKeyCommand) {
+        guard let canvas, let input = command.input else { return }
+        let line = Self.lineStep * Float(metalLayer.contentsScale)
+        let shift = command.modifierFlags.contains(.shift)
+        let command = command.modifierFlags.contains(.command)
+        switch input {
+        case UIKeyCommand.inputDownArrow where command, UIKeyCommand.inputEnd: canvas.goTo(page: canvas.pageCount - 1)
+        case UIKeyCommand.inputUpArrow where command, UIKeyCommand.inputHome: canvas.goTo(page: 0)
+        case UIKeyCommand.inputDownArrow: canvas.scroll(dx: 0, dy: line)
+        case UIKeyCommand.inputUpArrow: canvas.scroll(dx: 0, dy: -line)
+        case UIKeyCommand.inputRightArrow: canvas.scroll(dx: line, dy: 0)
+        case UIKeyCommand.inputLeftArrow: canvas.scroll(dx: -line, dy: 0)
+        case UIKeyCommand.inputPageDown: canvas.turn(1)
+        case UIKeyCommand.inputPageUp: canvas.turn(-1)
+        case " ": canvas.turn(shift ? -1 : 1)
+        case "+", "=": canvas.zoom(by: 1.25)
+        case "-": canvas.zoom(by: 0.8)
+        case "0": canvas.fit()
+        default: break
+        }
+    }
+
+    // MARK: trackpad and mouse
+
+    private var lastScroll = CGPoint.zero
+    private var lastPinch: CGFloat = 1
+
+    /// Two-finger trackpad scrolling and mouse wheels (with Command: zoom around the pointer), and trackpad
+    /// pinches. Finger touches never reach these: they go to the canvas as they are.
+    private func addPointerGestures() {
+        guard gestureRecognizers?.isEmpty ?? true else { return }
+        let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
+        scroll.allowedScrollTypesMask = .all
+        scroll.allowedTouchTypes = []
+        scroll.cancelsTouchesInView = false
+        addGestureRecognizer(scroll)
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        pinch.cancelsTouchesInView = false
+        addGestureRecognizer(pinch)
+    }
+
+    @objc private func scrolled(_ g: UIPanGestureRecognizer) {
+        guard let canvas else { return }
+        let t = g.translation(in: self)
+        if g.state == .began { lastScroll = .zero }
+        let dx = t.x - lastScroll.x, dy = t.y - lastScroll.y
+        lastScroll = t
+        let scale = metalLayer.contentsScale
+        if g.modifierFlags.contains(.command) || g.modifierFlags.contains(.control) {
+            let p = g.location(in: self)
+            canvas.zoom(by: Float(exp(dy / 200)), atX: Float(p.x * scale), y: Float(p.y * scale))
+        } else {
+            // The content follows the fingers, like a scroll view.
+            canvas.scroll(dx: Float(-dx * scale), dy: Float(-dy * scale))
+        }
+    }
+
+    @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+        guard let canvas else { return }
+        if g.state == .began { lastPinch = 1 }
+        guard g.state == .began || g.state == .changed, lastPinch > 0, g.scale > 0 else { return }
+        let p = g.location(in: self), scale = metalLayer.contentsScale
+        canvas.zoom(by: Float(g.scale / lastPinch), atX: Float(p.x * scale), y: Float(p.y * scale))
+        lastPinch = g.scale
     }
 
     override func layoutSubviews() {
