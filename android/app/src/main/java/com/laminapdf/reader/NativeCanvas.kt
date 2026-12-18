@@ -101,7 +101,8 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         textDarkness: Float,
         saturation: Float,
         previewMs: Int = 0,
-    ) = nativeSetDisplay(handle, epaper, fullRefreshEvery, flash, textDarkness, saturation, previewMs)
+        background: Int = 0,
+    ) = nativeSetDisplay(handle, epaper, fullRefreshEvery, flash, textDarkness, saturation, previewMs, background)
     fun refresh(full: Boolean) = nativeRefresh(handle, full)
 
     fun stats(out: FloatArray) = nativeStats(handle, out)
@@ -157,7 +158,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private external fun nativeZoomBy(handle: Long, factor: Float)
     private external fun nativeZoomAt(handle: Long, factor: Float, x: Float, y: Float)
     private external fun nativeScroll(handle: Long, dx: Float, dy: Float)
-    private external fun nativeSetDisplay(handle: Long, epaper: Boolean, fullEvery: Int, flash: Boolean, darkness: Float, saturation: Float, previewMs: Int)
+    private external fun nativeSetDisplay(handle: Long, epaper: Boolean, fullEvery: Int, flash: Boolean, darkness: Float, saturation: Float, previewMs: Int, background: Int)
     private external fun nativeRefresh(handle: Long, full: Boolean)
     private external fun nativeStats(handle: Long, out: FloatArray)
     private external fun nativeGoTo(handle: Long, page: Int, y: Float)

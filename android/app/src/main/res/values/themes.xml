@@ -9,7 +9,7 @@
 -->
 <resources>
     <style name="Theme.Reader" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#FFE8E8EC</item>
+        <item name="android:windowBackground">#FFE7EAEF</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
