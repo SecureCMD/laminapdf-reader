@@ -142,8 +142,8 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetPaged(JNI
 }
 
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetLayout(JNIEnv*, jobject, jlong h,
-                                                                               jboolean horizontal, jint spreads,
-                                                                               jboolean rightToLeft) {
+                                                                              jboolean horizontal, jint spreads,
+                                                                              jboolean rightToLeft) {
     lpr_canvas_layout l;
     lpr_canvas_layout_init(&l);
     l.horizontal = horizontal ? 1 : 0;
