@@ -532,6 +532,7 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
     c->scheduler = std::make_unique<Scheduler>(c->options.threads, c->options.tile_size, [wake, user] {
         if (wake) wake(user);
     });
+    if (c->options.fling_time_constant > 0) c->camera.flingTau = c->options.fling_time_constant;
     // Touch slop and fling thresholds scale with the screen density.
     c->camera.flingMinSpeed *= c->options.density;
     c->camera.flingStopSpeed *= c->options.density;
@@ -576,6 +577,14 @@ int lpr_canvas_page_count(const lpr_canvas* c) {
 lpr_status lpr_canvas_gpu_attach(lpr_canvas* c) {
     if (!c) return LPR_ERR_ARGUMENT;
     auto backend = createGlesBackend();
+    if (!backend) return LPR_ERR_INTERNAL;
+    attachBackend(c, std::move(backend));
+    return LPR_OK;
+}
+
+lpr_status lpr_canvas_gpu_attach_metal(lpr_canvas* c, void* metalLayer) {
+    if (!c || !metalLayer) return LPR_ERR_ARGUMENT;
+    auto backend = createMetalBackend(metalLayer);
     if (!backend) return LPR_ERR_INTERNAL;
     attachBackend(c, std::move(backend));
     return LPR_OK;

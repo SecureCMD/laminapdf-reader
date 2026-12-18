@@ -44,6 +44,7 @@ typedef struct lpr_canvas_options {
     void* wake_user;
     void (*event)(void* user, lpr_canvas_event event, int value); /* UI thread; may be null           */
     void* event_user;
+    float fling_time_constant; /* seconds for a fling's speed to fall to 1/e (platform feel); 0 = 0.35  */
 } lpr_canvas_options;
 
 void lpr_canvas_options_init(lpr_canvas_options* options);
@@ -129,6 +130,9 @@ void lpr_canvas_trim(lpr_canvas* canvas, int level);
 
 /* With the OpenGL ES 3 context current: creates the GPU resources. */
 lpr_status lpr_canvas_gpu_attach(lpr_canvas* canvas);
+/* Apple platforms: draws into the CAMetalLayer given (a CAMetalLayer*, retained by the caller while
+   attached). Each presented frame is committed and shown by lpr_canvas_draw itself. */
+lpr_status lpr_canvas_gpu_attach_metal(lpr_canvas* canvas, void* metal_layer);
 /* With the context still current, or after it was lost (then GPU objects are only forgotten). */
 void lpr_canvas_gpu_detach(lpr_canvas* canvas, int context_lost);
 void lpr_canvas_resize(lpr_canvas* canvas, int width_px, int height_px);
