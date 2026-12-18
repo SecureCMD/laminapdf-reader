@@ -94,6 +94,7 @@ fun EpaperMenu(
     onDarkness: () -> Unit,
     onRefresh: () -> Unit,
     onSettings: () -> Unit,
+    onContents: (() -> Unit)? = null,
 ) {
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Row(
@@ -115,6 +116,7 @@ fun EpaperMenu(
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Paper).ruleAbove().safeDrawingPadding()) {
             PageSlider(page, count, onGoToPage)
             Row(Modifier.fillMaxWidth().height(Target), horizontalArrangement = Arrangement.SpaceEvenly) {
+                if (onContents != null) MenuButton(stringResource(R.string.contents), onContents, Modifier.weight(1f))
                 MenuButton(stringResource(R.string.fit), onFit, Modifier.weight(1f))
                 MenuButton(stringResource(R.string.darkness, darkness), onDarkness, Modifier.weight(1f))
                 MenuButton(stringResource(R.string.refresh), onRefresh, Modifier.weight(1f))

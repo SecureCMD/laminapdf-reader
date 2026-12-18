@@ -23,6 +23,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -41,7 +48,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -160,6 +170,12 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     var epaperSettings by remember { mutableStateOf(false) }
     val title = remember(uri) { displayName(context, uri) }
     val epaper = settings.epaper
+    // Contents: the outline, read once the document is open, and the section being read while it shows.
+    var outline by remember { mutableStateOf(Outline.EMPTY) }
+    val tree = remember(outline) { OutlineTree(outline.items) }
+    var contents by remember { mutableStateOf(false) }
+    var section by remember { mutableIntStateOf(-1) }
+    val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
 
     // Display settings go to the canvas whenever they change.
     LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view) {
@@ -181,7 +197,18 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         status = withContext(Dispatchers.IO) { openDescriptor(context, uri)?.use { pfd -> canvas.open(pfd.fd) } ?: -1 }
         pageCount = canvas.pageCount
         page = canvas.currentPage
+        if (status == NativeCanvas.STATUS_OK) outline = withContext(Dispatchers.IO) { canvas.outline() }
         android.util.Log.i("LaminaReader", "open $uri: status $status, $pageCount pages, e-paper $epaper")
+    }
+    LaunchedEffect(outline, contents) {
+        while (contents && outline.items.isNotEmpty()) {
+            section = withContext(Dispatchers.Default) { canvas.currentSection(outline) }
+            delay(400)
+        }
+    }
+    DisposableEffect(outline) {
+        val held = outline  // this one, not whatever the state holds when the effect ends
+        onDispose { held.close() }
     }
     DisposableEffect(Unit) {
         canvas.onPage = { page = it }
@@ -231,48 +258,102 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         menu = false
         canvas.refresh(full = true)  // clears the menu's ghost
     }
+    fun pick(item: OutlineItem) {
+        canvas.goTo(item.page, item.y)
+        if (epaper) {
+            contents = false
+            closeMenu()
+        } else if (!wide) {
+            contents = false
+        }
+    }
     BackHandler {
         when {
             epaperSettings -> { epaperSettings = false; canvas.refresh(full = true) }
+            contents && (epaper || !wide) -> { contents = false; if (epaper) canvas.refresh(full = true) }
             menu -> closeMenu()
             else -> onClose()
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        AndroidView(factory = { ctx -> CanvasView(ctx, canvas).also { view = it } }, modifier = Modifier.fillMaxSize())
-        when (status) {
-            null, NativeCanvas.STATUS_OK -> {}
-            NativeCanvas.STATUS_PASSWORD -> Message(stringResource(R.string.open_password))
-            else -> Message(stringResource(R.string.open_failed))
-        }
-        if (epaper && settings.showPageNumber && pageCount > 0 && !menu) {
-            EpaperPageNumber(page, pageCount, Modifier.align(Alignment.BottomEnd))
-        }
-        if (epaper && menu) {
-            EpaperMenu(
+    Column(Modifier.fillMaxSize().background(Color.White)) {
+        if (!epaper) {
+            ViewerTopBar(
                 title = title,
-                page = page,
-                count = pageCount,
-                darkness = settings.textDarkness,
-                onClose = ::closeMenu,
-                onLibrary = onClose,
-                onGoToPage = { canvas.goToPage(it) },
-                onFit = { canvas.fit() },
-                onDarkness = { settings.textDarkness = (settings.textDarkness + 1) % 4 },
-                onRefresh = { canvas.refresh(full = true) },
-                onSettings = { epaperSettings = true },
+                onBack = onClose,
+                onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
             )
         }
-        if (BuildConfig.DEBUG && !menu) {
-            Column(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp), horizontalAlignment = Alignment.End) {
-                TextButton(onClick = { overlay = !overlay }) { Text(stringResource(R.string.overlay)) }
-                if (overlay) DeveloperOverlay(canvas)
+        Row(Modifier.weight(1f)) {
+            if (!epaper && wide && contents) ContentsSheet(tree, section, ::pick)
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                AndroidView(factory = { ctx -> CanvasView(ctx, canvas).also { view = it } }, modifier = Modifier.fillMaxSize())
+                if (!epaper && !wide && contents) {
+                    // Modal side sheet: a scrim over the page closes it.
+                    Box(
+                        Modifier.fillMaxSize().background(Color(0x52000000))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { contents = false },
+                    )
+                    ContentsSheet(tree, section, ::pick)
+                }
+                when (status) {
+                    null, NativeCanvas.STATUS_OK -> {}
+                    NativeCanvas.STATUS_PASSWORD -> Message(stringResource(R.string.open_password))
+                    else -> Message(stringResource(R.string.open_failed))
+                }
+                if (epaper && settings.showPageNumber && pageCount > 0 && !menu) {
+                    EpaperPageNumber(page, pageCount, Modifier.align(Alignment.BottomEnd))
+                }
+                if (epaper && menu) {
+                    EpaperMenu(
+                        title = title,
+                        page = page,
+                        count = pageCount,
+                        darkness = settings.textDarkness,
+                        onClose = ::closeMenu,
+                        onLibrary = onClose,
+                        onGoToPage = { canvas.goToPage(it) },
+                        onFit = { canvas.fit() },
+                        onDarkness = { settings.textDarkness = (settings.textDarkness + 1) % 4 },
+                        onRefresh = { canvas.refresh(full = true) },
+                        onSettings = { epaperSettings = true },
+                        onContents = if (outline.items.isNotEmpty()) ({ contents = true }) else null,
+                    )
+                }
+                if (BuildConfig.DEBUG && !menu && !contents) {
+                    Column(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp), horizontalAlignment = Alignment.End) {
+                        TextButton(onClick = { overlay = !overlay }) { Text(stringResource(R.string.overlay)) }
+                        if (overlay) DeveloperOverlay(canvas)
+                    }
+                }
+                if (epaper && contents) {
+                    EpaperContents(tree, section, ::pick, onClose = { contents = false; canvas.refresh(full = true) })
+                }
+                if (epaperSettings) {
+                    EpaperSettings(settings, onClose = { epaperSettings = false; menu = false; canvas.refresh(full = true) })
+                }
             }
         }
-        if (epaperSettings) {
-            EpaperSettings(settings, onClose = { epaperSettings = false; menu = false; canvas.refresh(full = true) })
-        }
+    }
+}
+
+/** Top app bar: back to the library, the title, and the contents button when the document has an outline. */
+@Composable
+private fun ViewerTopBar(title: String, onBack: () -> Unit, onContents: (() -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().background(Color.White).statusBarsPadding().height(56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onBack) { Text("‹ " + stringResource(R.string.library), fontSize = 16.sp) }
+        Text(
+            title,
+            Modifier.weight(1f).padding(horizontal = 8.dp),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
     }
 }
 
