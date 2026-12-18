@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -33,11 +34,12 @@ using namespace lpr::canvas;
 
 namespace {
 
-constexpr uint32_t kBackground = 0xFFE8E8EC;        // around the pages
-constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;  // e-paper: no grey band to flash
-constexpr uint32_t kPaper = 0xFFFFFFFF;             // a page whose tiles are not ready
-constexpr double kUploadBudgetMs = 2.5;             // at least one tile per frame is uploaded
-constexpr double kWaitUploadBudgetMs = 40;          // e-paper at rest, page not final: nothing moves on screen
+constexpr uint32_t kBackground = 0xFFE8E8EC;           // around the pages
+constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;     // e-paper: no grey band to flash
+constexpr uint32_t kPaper = 0xFFFFFFFF;                // a page whose tiles are not ready
+constexpr size_t kTrimEngineBytes = size_t(16) << 20;  // decoded images kept per document under pressure
+constexpr double kUploadBudgetMs = 2.5;                // at least one tile per frame is uploaded
+constexpr double kWaitUploadBudgetMs = 40;             // e-paper at rest, page not final: nothing moves on screen
 constexpr int kStatsWindow = 120;
 constexpr int64_t kPreviewIntervalNs = 40'000'000;   // e-paper default: at most ~25 previews a second
 constexpr int64_t kSettleTimeoutNs = 2'000'000'000;  // e-paper: show what is ready if tiles take longer
@@ -101,6 +103,11 @@ struct lpr_canvas {
     int64_t gpuBytes = 0;
     uint64_t frame = 0;
     std::vector<TileKey> lastWanted;
+    // Memory pressure: the screen's tiles and pages (render thread writes, trim reads), and a GPU trim request.
+    std::mutex shownMutex;
+    std::vector<TileKey> shownTiles;
+    std::unordered_set<int> shownPages;
+    std::atomic<bool> gpuTrimWanted{false};
     std::vector<RenderedTile> uploads;
     int64_t lastFrameNs = 0;
     std::array<float, kStatsWindow> frameMs{}, intervalMs{};
@@ -325,6 +332,21 @@ void lpr_canvas_refresh(lpr_canvas* c, int full) {
         c->refreshWanted = true;
         if (full) c->fullWanted = true;
     }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+}
+
+void lpr_canvas_trim(lpr_canvas* c, int level) {
+    if (!c || level <= 0) return;
+    std::vector<TileKey> tiles;
+    std::unordered_set<int> pages;
+    {
+        std::lock_guard<std::mutex> lock(c->shownMutex);
+        tiles = c->shownTiles;
+        pages = c->shownPages;
+    }
+    c->scheduler->trim(tiles, pages);
+    lp_context_trim(lpr_core_engine(c->core), level >= 2 ? 0 : kTrimEngineBytes);
+    c->gpuTrimWanted = true;
     if (c->options.wake) c->options.wake(c->options.wake_user);
 }
 
@@ -698,6 +720,12 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         for (auto& [d, k] : b) wanted.push_back(k);
     }
     for (auto& [d, k] : sharp) wanted.push_back(k);
+    {
+        std::lock_guard<std::mutex> lock(c->shownMutex);
+        c->shownTiles = wanted;
+        c->shownPages.clear();
+        for (int i = first; i <= last; ++i) c->shownPages.insert(i);
+    }
     std::vector<std::pair<double, TileKey>> pre;
     if (cam.paged() && c->layout.count() > 0) {
         // The rest of a zoomed page, then the next and previous pages, so that turns show at once.
@@ -749,6 +777,21 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         else
             missing.push_back(k);
     }
+    if (c->gpuTrimWanted.exchange(false)) {
+        // Memory pressure: only the screen's tiles stay on the GPU; prefetch comes again when needed.
+        const size_t shown = wanted.size() - pre.size();
+        std::unordered_set<TileKey, TileKeyHash> keep(wanted.begin(), wanted.begin() + long(shown));
+        for (auto it = c->gpu.begin(); it != c->gpu.end();) {
+            if (keep.count(it->first)) {
+                ++it;
+                continue;
+            }
+            if (c->backend) c->backend->destroyTexture(it->second.texture);
+            c->gpuBytes -= it->second.bytes;
+            it = c->gpu.erase(it);
+        }
+        c->lastWanted.clear();
+    }
     if (missing != c->lastWanted) {
         c->scheduler->submit(missing);
         c->lastWanted = missing;
@@ -785,7 +828,8 @@ void attachBackend(lpr_canvas* c, std::unique_ptr<Backend> backend) {
 }
 
 void waitIdle(lpr_canvas* c) {
-    while (c->scheduler->queued() > 0 || c->scheduler->rendering() > 0)
+    // Also idle when the workers wait for uploads: only the next draw can let them go on.
+    while ((c->scheduler->queued() > 0 && !c->scheduler->paused()) || c->scheduler->rendering() > 0)
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
 }
 

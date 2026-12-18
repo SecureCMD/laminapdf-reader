@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "backend.h"
@@ -360,6 +361,40 @@ TEST_CASE("canvas scrolls with a fling and keeps within the cache budget") {
     lpr_canvas_get_stats(f.canvas, &s);
     CHECK(s.cache_bytes <= (int64_t(6) << 20) || s.tiles_cached <= 40);
     CHECK(f.rec->destroyed > 0 || s.tiles_cached < 24);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("memory pressure frees what the screen does not show, and the screen comes back") {
+    const std::string path =
+        writeTemp("lpr_canvas_trim.pdf", lpr::test::makePdf(60, "Trim", 612, 792, "0 g 72 72 200 200 re f"));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    lpr_canvas_stats before;
+    lpr_canvas_stats_init(&before);
+    lpr_canvas_get_stats(f.canvas, &before);
+    // From another thread while frames go on, as the shells do.
+    std::thread pressure([&] { lpr_canvas_trim(f.canvas, 2); });
+    for (int i = 0; i < 20; ++i) {
+        t += 16'666'667;
+        lpr_canvas_draw(f.canvas, t);
+    }
+    pressure.join();
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);  // the GPU part runs in a frame
+    lpr_canvas_stats after;
+    lpr_canvas_stats_init(&after);
+    lpr_canvas_get_stats(f.canvas, &after);
+    CHECK(after.cache_bytes <= before.cache_bytes);
+    CHECK(f.rec->destroyed > 0);
+    CHECK(after.pages_loaded <= 2);  // the pages on screen
+    f.settle(t);
+    lpr_canvas_stats later;
+    lpr_canvas_stats_init(&later);
+    lpr_canvas_get_stats(f.canvas, &later);
+    CHECK(later.cache_bytes > after.cache_bytes);  // prefetch comes again once the pressure is gone
     std::filesystem::remove(path);
 }
 
