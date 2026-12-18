@@ -114,6 +114,7 @@ typedef struct lpr_canvas_display {
     float text_darkness;     /* 0 = as rendered, up to 3 = darkest (thin lines and grey text darker)      */
     float saturation;        /* 1 = as rendered; above 1 for colour e-paper                               */
     int preview_interval_ms; /* e-paper: least time between previews while fingers move; 0 = default    */
+    uint32_t background;     /* 0xAARRGGBB around the pages (a dark theme); 0 = the light default         */
 } lpr_canvas_display;
 
 void lpr_canvas_display_init(lpr_canvas_display* display);

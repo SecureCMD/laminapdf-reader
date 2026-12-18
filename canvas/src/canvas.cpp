@@ -35,7 +35,7 @@ using namespace lpr::canvas;
 
 namespace {
 
-constexpr uint32_t kBackground = 0xFFE8E8EC;           // around the pages
+constexpr uint32_t kBackground = 0xFFE7EAEF;           // around the pages
 constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;     // e-paper: no grey band to flash
 constexpr uint32_t kPaper = 0xFFFFFFFF;                // a page whose tiles are not ready
 constexpr size_t kTrimEngineBytes = size_t(16) << 20;  // decoded images kept per document under pressure
@@ -809,7 +809,8 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     if (present && c->backend) {
         // The first GL call of a frame may wait for a free buffer (vsync back-pressure): not counted as work.
         const auto beginStart = std::chrono::steady_clock::now();
-        c->backend->begin(cam.viewWidth(), cam.viewHeight(), epaper ? kEpaperBackground : kBackground);
+        const uint32_t around = display.background ? display.background | 0xFF000000u : kBackground;
+        c->backend->begin(cam.viewWidth(), cam.viewHeight(), epaper ? kEpaperBackground : around);
         waitMs = msSince(beginStart);
         c->backend->setTone(1.f + kDarknessGamma * display.text_darkness, display.saturation);
     }
