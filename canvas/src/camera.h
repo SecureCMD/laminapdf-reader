@@ -98,6 +98,7 @@ public:
     void set(double x, double y, double zoom);
     void zoomAround(double factor, double sx, double sy);
     void panBy(double dxPx, double dyPx);
+    void stop() { flinging_ = zooming_ = false; }  // ends a fling or a zoom animation
 
 private:
     struct Sample {

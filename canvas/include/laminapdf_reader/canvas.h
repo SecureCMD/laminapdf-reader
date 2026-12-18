@@ -84,6 +84,12 @@ void lpr_canvas_go_to_page(lpr_canvas* canvas, int page);
 int lpr_canvas_current_page(lpr_canvas* canvas);
 /* Zoom by a factor around the centre of the screen (keyboard and menu zoom). */
 void lpr_canvas_zoom_by(lpr_canvas* canvas, float factor);
+/* Zoom by a factor around a point of the view, in pixels (pointer zoom: a trackpad pinch, Ctrl or Command with the
+   wheel). */
+void lpr_canvas_zoom_at(lpr_canvas* canvas, float factor, float x_px, float y_px);
+/* Moves the view by dx, dy pixels, positive towards the right and the bottom of the document (wheels, trackpads,
+   arrow keys). Stops a fling. Paged, the view stays within the pages shown: turn with lpr_canvas_turn. */
+void lpr_canvas_scroll(lpr_canvas* canvas, float dx_px, float dy_px);
 /* Zoom to the whole page (paged) or to the width of the pages (continuous). */
 void lpr_canvas_fit(lpr_canvas* canvas);
 /* Shows a point of a page, y from its top in 0..1 of its height: at the top of the screen when continuous;

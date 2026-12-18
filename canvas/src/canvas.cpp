@@ -411,6 +411,22 @@ void lpr_canvas_go_to_page(lpr_canvas* c, int page) {
     if (c) command(c, [&](Camera& cam) { cam.goToPage(page); });
 }
 
+void lpr_canvas_zoom_at(lpr_canvas* c, float factor, float x, float y) {
+    if (!c || !(factor > 0) || !std::isfinite(x) || !std::isfinite(y)) return;
+    command(c, [&](Camera& cam) {
+        cam.stop();
+        cam.zoomAround(factor, x, y);
+    });
+}
+
+void lpr_canvas_scroll(lpr_canvas* c, float dx, float dy) {
+    if (!c || !std::isfinite(dx) || !std::isfinite(dy)) return;
+    command(c, [&](Camera& cam) {
+        cam.stop();
+        cam.panBy(-dx, -dy);
+    });
+}
+
 void lpr_canvas_zoom_by(lpr_canvas* c, float factor) {
     if (!c || !(factor > 0)) return;
     command(c, [&](Camera& cam) { cam.zoomAround(factor, cam.viewWidth() / 2.0, cam.viewHeight() / 2.0); });
