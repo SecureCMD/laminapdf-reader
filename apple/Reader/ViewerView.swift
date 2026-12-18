@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright SECURE CODE METADYNAMICS SL
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import Combine
+import SwiftUI
+
+/// The document: toolbar on top, outline in a sidebar that stays open on regular width (a sheet on
+/// compact width), the canvas in the rest.
+struct ViewerView: View {
+    @EnvironmentObject private var model: ReaderModel
+    @ObservedObject var doc: OpenDocument
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var sidebar = false
+    @State private var section = -1
+    private let poll = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
+
+    private var docked: Bool { sizeClass == .regular }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            Divider()
+            HStack(spacing: 0) {
+                if docked && sidebar, let outline = doc.outline {
+                    ContentsList(outline: outline, current: section, pick: pick)
+                        .frame(width: 320)
+                        .transition(.move(edge: .leading))
+                    Divider()
+                }
+                ZStack(alignment: .bottom) {
+                    CanvasSurface(canvas: doc.canvas).ignoresSafeArea(edges: .bottom)
+                    Text("\(doc.page + 1) / \(doc.pageCount)")
+                        .font(.footnote).monospacedDigit()
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.bottom, 24)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(get: { !docked && sidebar }, set: { if !$0 { sidebar = false } })) {
+            if let outline = doc.outline {
+                NavigationStack {
+                    ContentsList(outline: outline, current: section, pick: pick)
+                        .navigationTitle("Outline").navigationBarTitleDisplayMode(.inline)
+                }
+            }
+        }
+        .onReceive(poll) { _ in
+            guard sidebar, let outline = doc.outline else { return }
+            let s = doc.canvas.currentSection(outline)
+            if s != section { section = s }
+        }
+        .onChange(of: doc.outline != nil) { has in
+            guard has, let outline = doc.outline else { return }
+            section = doc.canvas.currentSection(outline)
+            // Debug: `-contents` opens the outline once it is loaded.
+            if ProcessInfo.processInfo.arguments.contains("-contents") { sidebar = true }
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 16) {
+            Button { model.close() } label: { Text("‹ Library") }
+            if doc.outline != nil {
+                Button {
+                    if let outline = doc.outline { section = doc.canvas.currentSection(outline) }
+                    withAnimation(.easeOut(duration: 0.2)) { sidebar.toggle() }
+                } label: { Text("Contents") }
+            }
+            Spacer()
+            VStack(spacing: 0) {
+                Text(doc.name).font(.headline).lineLimit(1)
+                Text("\(doc.pageCount) pages").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Fit") { doc.canvas.fit() }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 52)
+    }
+
+    private func pick(_ item: OutlineItem) {
+        doc.canvas.goTo(page: item.page, y: item.y)
+        section = item.id
+        if !docked { sidebar = false }
+    }
+}

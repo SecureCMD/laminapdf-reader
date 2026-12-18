@@ -51,8 +51,22 @@ cd android
 ./gradlew assembleDebug
 ```
 
-Debug builds compile the native code optimised, so that performance can be measured on them. Other platform
-apps are added as they land.
+Debug builds compile the native code optimised, so that performance can be measured on them.
+
+## Building the iOS and iPadOS app
+
+Requires Xcode, CMake, Ninja and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+```sh
+tools/apple/build-xcframework.sh          # engine, core and canvas for devices and the simulator
+cd apple
+xcodegen generate
+xcodebuild -project LaminaReader.xcodeproj -scheme LaminaReader \
+  -destination 'generic/platform=iOS Simulator' build
+```
+
+The project does not sign: set your own team and profile to run on a device. Other platform apps are added
+as they land.
 
 ## Licence
 
