@@ -310,6 +310,7 @@ void lpr_canvas_set_display(lpr_canvas* c, const lpr_canvas_display* d) {
         // E-paper: no motion. Every update must be final content, so no fling and no zoom animation.
         c->camera.flingEnabled = !d->epaper;
         c->camera.zoomDuration = d->epaper ? 0 : 0.22;
+        c->camera.tapMenu = d->epaper != 0;  // the reading menu must open in continuous mode too
         c->refreshWanted = true;
         if (wasEpaper != (d->epaper != 0)) c->fullWanted = true;
     }

@@ -401,6 +401,18 @@ TEST_CASE("paged camera fits a page and turns with taps and swipes") {
     CHECK_EQ(c.page(), 2);
 }
 
+TEST_CASE("continuous e-paper reading opens the menu with a centre tap") {
+    Layout l = threePages();
+    Camera c;
+    c.setLayout(&l);
+    c.resize(600, 800);
+    c.tapMenu = true;
+    c.touch({{1, 300, 400}}, 1, false);
+    CHECK(c.touch({}, 1.1, false) == Camera::Action::Menu);
+    c.touch({{1, 50, 400}}, 2, false);
+    CHECK(c.touch({}, 2.1, false) == Camera::Action::None);
+}
+
 TEST_CASE("paged camera reads a zoomed page in steps of one screen") {
     Layout l = threePages();
     Camera c;

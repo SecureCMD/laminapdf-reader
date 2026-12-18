@@ -137,16 +137,17 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     val epaper = settings.epaper
 
     // Display settings go to the canvas whenever they change.
-    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith) {
+    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view) {
         canvas.setDisplay(
             epaper = epaper,
             fullRefreshEvery = settings.fullRefreshEvery,
-            flash = true,
+            flash = Epaper.panel == null,  // the panel does full refreshes itself where it can
             textDarkness = if (epaper) settings.textDarkness.toFloat() else 0f,
             saturation = 1f,
         )
         canvas.setPaged(epaper && settings.paged)
         canvas.setTapTurns(settings.turnWith != ReaderSettings.TURN_KEYS)
+        view?.panel = if (epaper) Epaper.panel else null
         page = canvas.currentPage
     }
     LaunchedEffect(uri) {

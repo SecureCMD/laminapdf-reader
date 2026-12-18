@@ -8,15 +8,40 @@
 package com.laminapdf.reader
 
 import android.os.Build
+import android.util.Log
+import android.view.Surface
 
 /**
- * E-paper screens. Only public platform information is used: the panel keeps choosing its own update
- * modes (set per app in the device's e-paper settings), and full refreshes are done by the canvas itself
- * with a black frame before the page.
+ * E-paper screens: detection, and the panel's update modes where the device offers them. Without a panel
+ * interface the canvas does full refreshes itself, with a black frame before the page.
  */
 object Epaper {
-    private val makers = setOf("onyx")
-
     /** The device has an e-paper screen. */
-    val detected: Boolean by lazy { Build.MANUFACTURER.lowercase() in makers }
+    val detected: Boolean by lazy { Build.MANUFACTURER.equals("ONYX", ignoreCase = true) }
+
+    /** Update modes for the canvas's frames, or null. */
+    val panel: BooxPanel? by lazy { if (detected) BooxPanel.create() else null }
+}
+
+/** BOOX firmware: each frame carries its update mode (fast preview, quality, full refresh). */
+class BooxPanel private constructor() {
+    /** Render thread, just before the frame is queued on the surface. */
+    fun mark(surface: Surface, width: Int, height: Int, update: Int): Boolean =
+        nativeMark(surface, width, height, update)
+
+    companion object {
+        fun create(): BooxPanel? {
+            val ok = try {
+                NativeCanvas.ensureLoaded()
+                nativeInit()
+            } catch (e: Throwable) {
+                false
+            }
+            Log.i("LaminaReader", "BOOX update modes: ${if (ok) "available" else "unavailable"}")
+            return if (ok) BooxPanel() else null
+        }
+
+        @JvmStatic private external fun nativeInit(): Boolean
+        @JvmStatic private external fun nativeMark(surface: Surface, width: Int, height: Int, update: Int): Boolean
+    }
 }

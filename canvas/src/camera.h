@@ -41,6 +41,7 @@ public:
     double zoomDuration = 0.22;    // s of the double-tap zoom animation; 0 = instant
     bool flingEnabled = true;      // off on e-paper: every update shows final content
     bool tapTurns = true;          // paged: taps on the side zones turn pages (off: keys only)
+    bool tapMenu = false;          // continuous: a tap in the centre asks for the menu (no double tap then)
     double pagedTapMaxTime = 0.5;  // s from down to up for a tap that turns a page
     double tapZone = 0.30;         // width of the previous / next zones, of the screen
     double swipeMin = 0.12;        // of the screen width: a shorter drag at fit is not a swipe

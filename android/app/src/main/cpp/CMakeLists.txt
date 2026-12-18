@@ -11,6 +11,6 @@ project(lpr_android LANGUAGES C CXX)
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../../.. reader)
 
-add_library(lpr_jni SHARED reader_jni.cpp)
+add_library(lpr_jni SHARED reader_jni.cpp epaper_boox.cpp)
 target_link_libraries(lpr_jni PRIVATE LaminaPDFReader::canvas android log)
 lpr_warnings(lpr_jni)

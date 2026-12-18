@@ -214,7 +214,9 @@ fun EpaperSettings(settings: ReaderSettings, onClose: () -> Unit) {
                     if (settings.showPageNumber) 1 else 0,
                 ) { settings.showPageNumber = it == 1 }
             }
-            Text(stringResource(R.string.refresh_mode_hint), Modifier.padding(vertical = 12.dp), color = Grey, fontSize = 16.sp)
+            if (Epaper.panel == null) {
+                Text(stringResource(R.string.refresh_mode_hint), Modifier.padding(vertical = 12.dp), color = Grey, fontSize = 16.sp)
+            }
         }
     }
 }

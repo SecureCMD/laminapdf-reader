@@ -30,7 +30,7 @@ typedef struct lpr_canvas lpr_canvas;
 
 /* Events for the shell, called on the UI thread from within lpr_canvas_touch and the commands. */
 typedef enum lpr_canvas_event {
-    LPR_EVENT_MENU = 1, /* a tap on the centre of a paged screen: show or hide the reading menu         */
+    LPR_EVENT_MENU = 1, /* a tap on the centre of a paged (or e-paper) screen: show or hide the menu    */
     LPR_EVENT_PAGE = 2  /* the page read changed; value is the new page, 0-based                        */
 } lpr_canvas_event;
 

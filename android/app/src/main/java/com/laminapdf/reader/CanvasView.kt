@@ -37,6 +37,13 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
     private val xy = FloatArray(MAX_POINTERS * 2)
     private val renderer = RenderThread(canvas)
 
+    /** E-paper update modes for presented frames, or null (set before frames are drawn). */
+    var panel: BooxPanel?
+        get() = renderer.panel
+        set(value) {
+            renderer.panel = value
+        }
+
     init {
         holder.addCallback(this)
         canvas.onFrameRequested = { renderer.requestFrame() }
@@ -99,6 +106,9 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
 private class RenderThread(private val canvas: NativeCanvas) : Choreographer.FrameCallback {
     private val thread = HandlerThread("LaminaRender").apply { start() }
     private val handler = Handler(thread.looper)
+    @Volatile var panel: BooxPanel? = null
+    private var width = 0
+    private var height = 0
 
     // Render thread only.
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -143,6 +153,8 @@ private class RenderThread(private val canvas: NativeCanvas) : Choreographer.Fra
 
     fun resize(width: Int, height: Int) {
         handler.post {
+            this.width = width
+            this.height = height
             canvas.resize(width, height)
             schedule()
         }
@@ -184,6 +196,9 @@ private class RenderThread(private val canvas: NativeCanvas) : Choreographer.Fra
         if (window == EGL14.EGL_NO_SURFACE) return
         val r = canvas.draw(frameTimeNanos)
         if (r and NativeCanvas.DRAW_PRESENT != 0) {
+            val update = NativeCanvas.updateOf(r)
+            val s = surface
+            if (update != NativeCanvas.UPDATE_NORMAL && s != null) panel?.mark(s, width, height, update)
             if (BuildConfig.DEBUG && NativeCanvas.updateOf(r) != NativeCanvas.UPDATE_NORMAL) {
                 canvas.stats(stats)
                 Log.d(TAG, "present update=%d settle=%.0f ms frame=%.1f ms".format(NativeCanvas.updateOf(r), stats[18], stats[0]))

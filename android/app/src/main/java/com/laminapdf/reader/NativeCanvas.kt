@@ -105,6 +105,9 @@ class NativeCanvas(density: Float) {
         private const val EVENT_MENU = 1
         private const val EVENT_PAGE = 2
 
+        /** Loads the native library (done by the first use of this class). */
+        fun ensureLoaded() = Unit
+
         init {
             System.loadLibrary("lpr_jni")
         }
