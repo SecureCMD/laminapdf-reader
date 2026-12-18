@@ -52,6 +52,11 @@ public:
     void submit(const std::vector<TileKey>& wanted);
     // Moves up to max finished tiles into out (appended).
     void takeCompleted(std::vector<RenderedTile>& out, size_t max);
+    // Memory pressure: drops finished tiles other than keep, and closes cached pages other than keepPages.
+    void trim(const std::vector<TileKey>& keep, const std::unordered_set<int>& keepPages);
+    size_t completedBytes() const;
+    // Workers wait for uploads: finished tiles reached the limit.
+    bool paused() const;
     bool hasCompleted() const;
 
     int queued() const;
@@ -89,6 +94,8 @@ private:
     size_t queueHead_ = 0;
     std::unordered_set<TileKey, TileKeyHash> inFlight_, done_;
     std::vector<RenderedTile> completed_;
+    size_t completedBytes_ = 0;  // pixels waiting for upload; workers pause at kCompletedLimit
+    static constexpr size_t kCompletedLimit = size_t(16) << 20;
     struct CachedPage {
         std::shared_ptr<PageSlot> slot;
         uint64_t lastUse;

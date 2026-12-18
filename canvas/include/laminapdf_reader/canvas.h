@@ -89,6 +89,11 @@ void lpr_canvas_set_display(lpr_canvas* canvas, const lpr_canvas_display* displa
 /* Presents the screen again; full: clear ghosting on e-paper (after a menu closes, or on request). */
 void lpr_canvas_refresh(lpr_canvas* canvas, int full);
 
+/* Memory pressure (Android onTrimMemory, iOS memory warnings): frees what the screen does not show. level 1
+   (moderate, or the app is in the background) keeps a small engine cache, level 2 (critical) none. GPU tiles
+   off screen go at the next frame. May wait for a tile render to finish: not from the UI thread. */
+void lpr_canvas_trim(lpr_canvas* canvas, int level);
+
 /* ---- compositor thread ---------------------------------------------------------------------------- */
 
 /* With the OpenGL ES 3 context current: creates the GPU resources. */

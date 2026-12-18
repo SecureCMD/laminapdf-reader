@@ -65,7 +65,8 @@ Bridge* bridge(jlong handle) {
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIEnv* env, jobject self, jfloat density) {
+JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIEnv* env, jobject self, jfloat density,
+                                                                            jlong cacheBytes) {
     auto* b = new Bridge;
     env->GetJavaVM(&b->vm);
     b->listener = env->NewGlobalRef(self);
@@ -81,6 +82,7 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
     lpr_canvas_options o;
     lpr_canvas_options_init(&o);
     o.density = density;
+    o.cache_bytes = cacheBytes;
     o.wake = wake;
     o.wake_user = b;
     o.event = event;
@@ -175,6 +177,10 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetDisplay(J
     d.saturation = saturation;
     d.preview_interval_ms = previewMs;
     lpr_canvas_set_display(bridge(h)->canvas, &d);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeTrim(JNIEnv*, jobject, jlong h, jint level) {
+    lpr_canvas_trim(bridge(h)->canvas, level);
 }
 
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeRefresh(JNIEnv*, jobject, jlong h, jboolean full) {

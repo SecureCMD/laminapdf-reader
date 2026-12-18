@@ -50,6 +50,8 @@ lpr_status summarize(lp_document* doc, lpr_document_summary* out) {
     return fromEngine(s);
 }
 
+constexpr size_t kEngineCacheBytes = size_t(64) << 20;  // decoded images kept per document
+
 }  // namespace
 
 extern "C" {
@@ -75,7 +77,10 @@ lpr_status lpr_core_create(lpr_core** out) {
     *out = nullptr;
     auto* core = new (std::nothrow) lpr_core;
     if (!core) return LPR_ERR_MEMORY;
-    lp_status s = lp_context_create(nullptr, &core->engine);
+    lp_context_options o;
+    lp_context_options_init(&o);
+    o.cache_budget = kEngineCacheBytes;  // decoded images per document; without a budget they stay until trimmed
+    lp_status s = lp_context_create(&o, &core->engine);
     if (s != LP_OK) {
         delete core;
         return fromEngine(s);

@@ -41,6 +41,7 @@ void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages) {
     idle_.wait(lock, [this] { return inFlight_.empty(); });
     done_.clear();
     completed_.clear();
+    completedBytes_ = 0;
     std::map<int, CachedPage> oldPages;
     oldPages.swap(pageCache_);  // closed below, after the lock is released
     lock.unlock();
@@ -64,20 +65,64 @@ void Scheduler::submit(const std::vector<TileKey>& wanted) {
         std::unordered_set<TileKey, TileKeyHash> keep(wanted.begin(), wanted.end());
         auto stale = std::stable_partition(completed_.begin(), completed_.end(),
                                            [&](const RenderedTile& t) { return keep.count(t.key) != 0; });
-        for (auto it = stale; it != completed_.end(); ++it) done_.erase(it->key);
+        for (auto it = stale; it != completed_.end(); ++it) {
+            done_.erase(it->key);
+            completedBytes_ -= it->pixels.size();
+        }
         completed_.erase(stale, completed_.end());
     }
     cv_.notify_all();
 }
 
 void Scheduler::takeCompleted(std::vector<RenderedTile>& out, size_t max) {
-    std::lock_guard<std::mutex> lock(m_);
-    const size_t n = std::min(max, completed_.size());
-    for (size_t i = 0; i < n; ++i) {
-        done_.erase(completed_[i].key);
-        out.push_back(std::move(completed_[i]));
+    bool resume;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        const bool paused = completedBytes_ >= kCompletedLimit;
+        const size_t n = std::min(max, completed_.size());
+        for (size_t i = 0; i < n; ++i) {
+            done_.erase(completed_[i].key);
+            completedBytes_ -= completed_[i].pixels.size();
+            out.push_back(std::move(completed_[i]));
+        }
+        completed_.erase(completed_.begin(), completed_.begin() + long(n));
+        resume = paused && completedBytes_ < kCompletedLimit;
     }
-    completed_.erase(completed_.begin(), completed_.begin() + long(n));
+    if (resume) cv_.notify_all();
+}
+
+void Scheduler::trim(const std::vector<TileKey>& keep, const std::unordered_set<int>& keepPages) {
+    std::map<int, CachedPage> closed;  // closing pages takes time: after the lock is released
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        std::unordered_set<TileKey, TileKeyHash> kept(keep.begin(), keep.end());
+        auto stale = std::stable_partition(completed_.begin(), completed_.end(),
+                                           [&](const RenderedTile& t) { return kept.count(t.key) != 0; });
+        for (auto it = stale; it != completed_.end(); ++it) {
+            done_.erase(it->key);
+            completedBytes_ -= it->pixels.size();
+        }
+        completed_.erase(stale, completed_.end());
+        for (auto it = pageCache_.begin(); it != pageCache_.end();) {
+            if (keepPages.count(it->first)) {
+                ++it;
+            } else {
+                closed.insert(*it);
+                it = pageCache_.erase(it);
+            }
+        }
+    }
+    cv_.notify_all();
+}
+
+size_t Scheduler::completedBytes() const {
+    std::lock_guard<std::mutex> lock(m_);
+    return completedBytes_;
+}
+
+bool Scheduler::paused() const {
+    std::lock_guard<std::mutex> lock(m_);
+    return completedBytes_ >= kCompletedLimit;
 }
 
 bool Scheduler::hasCompleted() const {
@@ -128,7 +173,9 @@ void Scheduler::worker() {
         uint64_t generation;
         {
             std::unique_lock<std::mutex> lock(m_);
-            cv_.wait(lock, [this] { return stop_ || queueHead_ < queue_.size(); });
+            // Finished tiles wait for upload in memory: past the limit, wait until the screen takes some.
+            cv_.wait(lock,
+                     [this] { return stop_ || (queueHead_ < queue_.size() && completedBytes_ < kCompletedLimit); });
             if (stop_) return;
             key = queue_[queueHead_++];
             inFlight_.insert(key);
@@ -191,6 +238,7 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
         std::lock_guard<std::mutex> lock(m_);
         if (generation != generation_) return;
         done_.insert(key);
+        completedBytes_ += out.pixels.size();
         completed_.push_back(std::move(out));
     }
     renderMicros_ += micros.count();

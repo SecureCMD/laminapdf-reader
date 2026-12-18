@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "backend.h"
@@ -363,6 +364,40 @@ TEST_CASE("canvas scrolls with a fling and keeps within the cache budget") {
     std::filesystem::remove(path);
 }
 
+TEST_CASE("memory pressure frees what the screen does not show, and the screen comes back") {
+    const std::string path =
+        writeTemp("lpr_canvas_trim.pdf", lpr::test::makePdf(60, "Trim", 612, 792, "0 g 72 72 200 200 re f"));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    lpr_canvas_stats before;
+    lpr_canvas_stats_init(&before);
+    lpr_canvas_get_stats(f.canvas, &before);
+    // From another thread while frames go on, as the shells do.
+    std::thread pressure([&] { lpr_canvas_trim(f.canvas, 2); });
+    for (int i = 0; i < 20; ++i) {
+        t += 16'666'667;
+        lpr_canvas_draw(f.canvas, t);
+    }
+    pressure.join();
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);  // the GPU part runs in a frame
+    lpr_canvas_stats after;
+    lpr_canvas_stats_init(&after);
+    lpr_canvas_get_stats(f.canvas, &after);
+    CHECK(after.cache_bytes <= before.cache_bytes);
+    CHECK(f.rec->destroyed > 0);
+    CHECK(after.pages_loaded <= 2);  // the pages on screen
+    f.settle(t);
+    lpr_canvas_stats later;
+    lpr_canvas_stats_init(&later);
+    lpr_canvas_get_stats(f.canvas, &later);
+    CHECK(later.cache_bytes > after.cache_bytes);  // prefetch comes again once the pressure is gone
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("paged camera fits a page and turns with taps and swipes") {
     Layout l = threePages();
     Camera c;
@@ -534,7 +569,7 @@ TEST_CASE("e-paper presents final frames only, previews while fingers move") {
     int pageEvents = 0;
     for (auto& [e, v] : f.events) pageEvents += e == LPR_EVENT_PAGE;
     CHECK_EQ(pageEvents, 3);
-    // A pinch: fast previews, at most one per 40 ms, then one final frame after the fingers lift.
+    // A pinch: fast previews, at most one per 60 ms, then one final frame after the fingers lift.
     shown.clear();
     const int32_t ids[2] = {1, 2};
     float spread = 100;
@@ -547,8 +582,8 @@ TEST_CASE("e-paper presents final frames only, previews while fingers move") {
         if (r & LPR_DRAW_PRESENT) shown.push_back(lpr_canvas_draw_update(r));
     }
     const size_t previews = shown.size();
-    CHECK(previews >= 6);
-    CHECK(previews <= 14);  // 30 frames of 16.7 ms = 500 ms
+    CHECK(previews >= 5);
+    CHECK(previews <= 9);  // 30 frames of 16.7 ms = 500 ms
     for (lpr_update u : shown) CHECK(u == LPR_UPDATE_FAST);
     lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
     run(400);
