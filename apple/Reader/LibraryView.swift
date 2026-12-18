@@ -64,14 +64,21 @@ struct LibraryView: View {
 
 private struct RecentTile: View {
     let recent: Recent
+    @ObservedObject private var thumbnails = Thumbnails.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color(uiColor: .secondarySystemBackground))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(uiColor: .separator), lineWidth: 0.5))
-                .overlay(Text("PDF").font(.caption.weight(.semibold)).foregroundStyle(.secondary))
+            Color(uiColor: .secondarySystemBackground)
                 .aspectRatio(0.75, contentMode: .fit)
+                .overlay {
+                    if let image = thumbnails.image(for: recent) {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+                    } else {
+                        Text("PDF").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
             Text(recent.name).font(.subheadline).lineLimit(2)
             Text("\(recent.pages) pages").font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }

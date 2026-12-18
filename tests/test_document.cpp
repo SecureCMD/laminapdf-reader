@@ -115,3 +115,30 @@ TEST_CASE("summary of a file on disk") {
     CHECK_EQ(s.page_count, 5);
     std::filesystem::remove(path);
 }
+
+TEST_CASE("thumbnail of the first page") {
+    Core c;
+    const auto path = std::filesystem::temp_directory_path() / "lpr_test_thumbnail.pdf";
+    // A black square in the lower left quarter of a letter page (PDF y grows upwards).
+    const std::string bytes = makePdf(3, "Thumb", 612, 792, "0 g 0 0 306 396 re f");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    lpr_thumbnail* t = nullptr;
+    CHECK_EQ(lpr_thumbnail_file(c.core, path.string().c_str(), nullptr, 160, &t), LPR_OK);
+    CHECK(t != nullptr);
+    CHECK_EQ(lpr_thumbnail_width(t), 160);
+    CHECK_EQ(lpr_thumbnail_height(t), 207);  // 160 * 792 / 612
+    const auto* px = static_cast<const unsigned char*>(lpr_thumbnail_pixels(t));
+    auto at = [&](int x, int y) { return px + (size_t(y) * 160 + size_t(x)) * 4; };
+    CHECK(at(20, 20)[0] > 240);    // top left: white paper
+    CHECK(at(20, 190)[0] < 15);    // bottom left: the black square
+    CHECK(at(150, 190)[0] > 240);  // bottom right: white
+    CHECK_EQ(at(20, 190)[3], 255);
+    lpr_thumbnail_close(t);
+    lpr_thumbnail* none = nullptr;
+    CHECK_EQ(lpr_thumbnail_file(c.core, path.string().c_str(), nullptr, 0, &none), LPR_ERR_ARGUMENT);
+    CHECK(none == nullptr);
+    std::filesystem::remove(path);
+}

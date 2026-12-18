@@ -14,6 +14,7 @@ struct ViewerView: View {
     @EnvironmentObject private var model: ReaderModel
     @ObservedObject var doc: OpenDocument
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var scheme
     @State private var sidebar = false
     @State private var section = -1
     @AppStorage("spreads") private var spreads = PageLayout.Spreads.single.rawValue
@@ -57,11 +58,15 @@ struct ViewerView: View {
                 }
             }
         }
-        .onAppear { doc.canvas.setLayout(layout) }
+        .onAppear {
+            doc.canvas.setLayout(layout)
+            doc.canvas.setBackground(scheme == .dark ? Palette.canvasDark : Palette.canvasLight)
+        }
         .onChange(of: layout) { l in
             doc.canvas.setLayout(l)
             doc.page = doc.canvas.currentPage
         }
+        .onChange(of: scheme) { s in doc.canvas.setBackground(s == .dark ? Palette.canvasDark : Palette.canvasLight) }
         .onReceive(poll) { _ in
             guard sidebar, let outline = doc.outline else { return }
             let s = doc.canvas.currentSection(outline)

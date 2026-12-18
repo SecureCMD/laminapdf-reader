@@ -85,6 +85,14 @@ final class NativeCanvas: @unchecked Sendable {
         lpr_canvas_set_layout(handle, &l)
     }
 
+    /// The colour around the pages (0xRRGGBB).
+    func setBackground(_ rgb: UInt32) {
+        var d = lpr_canvas_display()
+        lpr_canvas_display_init(&d)
+        d.background = rgb
+        lpr_canvas_set_display(handle, &d)
+    }
+
     func touch(ids: [Int32], xy: [Float], timeNs: Int64, cancelled: Bool) {
         ids.withUnsafeBufferPointer { i in
             xy.withUnsafeBufferPointer { p in

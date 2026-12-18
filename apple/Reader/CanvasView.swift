@@ -103,6 +103,10 @@ final class CanvasUIView: UIView {
         addPointerGestures()
         metalLayer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
         metalLayer.isOpaque = true
+        // Until the first frame, the colour around the pages rather than black.
+        metalLayer.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? Palette.rgb(Palette.canvasDark)
+                                                                              : Palette.rgb(Palette.canvasLight) }
+            .resolvedColor(with: traitCollection).cgColor
         let loop = RenderLoop(canvas: canvas, layer: metalLayer)
         canvas.onWake = { [weak loop] in loop?.wake() }
         self.loop = loop
