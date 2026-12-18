@@ -77,6 +77,25 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
+  # The iOS app for the simulator, with the full matrix.
+  ios:
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/')
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Tools
+        run: brew install ninja xcodegen
+      - name: Libraries
+        run: tools/apple/build-xcframework.sh Debug
+      - name: App
+        working-directory: apple
+        run: |
+          xcodegen generate
+          xcodebuild -project LaminaReader.xcodeproj -scheme LaminaReader -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath ../build/apple/dd build
+
   android:
     runs-on: ubuntu-24.04
     steps:

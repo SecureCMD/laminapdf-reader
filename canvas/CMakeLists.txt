@@ -7,6 +7,7 @@
 
 # The shared document canvas. Shells use only include/laminapdf_reader/canvas.h.
 option(LPR_CANVAS_GLES "Build the OpenGL ES 3 backend" ${ANDROID})
+option(LPR_CANVAS_METAL "Build the Metal backend" ${APPLE})
 
 add_library(lpr_canvas STATIC
   src/camera.cpp src/canvas.cpp src/layout.cpp src/scheduler.cpp src/tiles.cpp)
@@ -21,5 +22,13 @@ if(LPR_CANVAS_GLES)
   target_link_libraries(lpr_canvas PRIVATE GLESv3)
 else()
   target_sources(lpr_canvas PRIVATE src/no_gles.cpp)
+endif()
+if(LPR_CANVAS_METAL)
+  enable_language(OBJCXX)
+  target_sources(lpr_canvas PRIVATE backends/metal/metal_backend.mm)
+  set_source_files_properties(backends/metal/metal_backend.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(lpr_canvas PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Foundation")
+else()
+  target_sources(lpr_canvas PRIVATE src/no_metal.cpp)
 endif()
 lpr_warnings(lpr_canvas)

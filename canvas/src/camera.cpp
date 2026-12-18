@@ -15,6 +15,7 @@ namespace lpr::canvas {
 void Camera::resize(int w, int h) {
     const bool first = vw_ <= 1;
     const bool atFit = paged_ && zoom_ <= fitPageZoom() * 1.001;
+    const bool atFitWidth = !paged_ && std::abs(zoom_ / fitWidthZoom() - 1) < 0.001;
     // Keep the point at the top centre in place.
     const double cx = x_ + vw_ / zoom_ / 2;
     vw_ = std::max(1, w);
@@ -28,6 +29,10 @@ void Camera::resize(int w, int h) {
     }
     if (atFit) {
         fitPage();
+        return;
+    }
+    if (atFitWidth) {  // a width change (rotation, a sidebar) keeps the page fitted and the top line in place
+        fitWidthKeeping(0);
         return;
     }
     x_ = cx - vw_ / zoom_ / 2;
@@ -155,6 +160,15 @@ void Camera::fitWidth() {
     x_ = 0;
     y_ = 0;
     flinging_ = false;
+    clamp();
+}
+
+void Camera::fitWidthKeeping(double f) {
+    const double docY = y_ + f * vh_ / zoom_;
+    zoom_ = fitWidthZoom();
+    x_ = 0;
+    y_ = docY - f * vh_ / zoom_;
+    flinging_ = zooming_ = false;
     clamp();
 }
 

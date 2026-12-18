@@ -34,6 +34,7 @@ public:
     virtual void end() = 0;
 };
 
-std::unique_ptr<Backend> createGlesBackend();  // nullptr where OpenGL ES is not built
+std::unique_ptr<Backend> createGlesBackend();                   // nullptr where OpenGL ES is not built
+std::unique_ptr<Backend> createMetalBackend(void* metalLayer);  // a CAMetalLayer; nullptr where Metal is not built
 
 }  // namespace lpr::canvas
