@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,6 +62,25 @@ class MainActivity : ComponentActivity() {
     /** Set by the viewer while it is shown: turns pages from keys. Returns true when the key was used. */
     var keyTurn: ((KeyEvent) -> Boolean)? = null
 
+    /** The open document's canvas, for memory pressure. */
+    var trimMemory: ((Int) -> Unit)? = null
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Hidden or running low: keep a small cache. In the background list or critical: free everything.
+        val canvasLevel = when {
+            level >= TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_CRITICAL -> 2
+            else -> 1
+        }
+        android.util.Log.i("LaminaReader", "trim memory: system level $level, canvas level $canvasLevel")
+        trimMemory?.invoke(canvasLevel)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimMemory?.invoke(2)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -80,7 +100,8 @@ class MainActivity : ComponentActivity() {
                         EpaperSettings(settings, onClose = { showSettings = false })
                     }
                     doc == null -> Home(onOpen = { document = it }, onSettings = { showSettings = true })
-                    else -> Viewer(doc, settings, onClose = { document = null; pending = null })
+                    // A document that arrives while another is open replaces it: a new viewer, the old one released.
+                    else -> key(doc) { Viewer(doc, settings, onClose = { document = null; pending = null }) }
                 }
             }
         }
@@ -129,7 +150,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     val context = LocalContext.current
     val activity = context as? MainActivity
     val density = context.resources.displayMetrics.density
-    val canvas = remember { NativeCanvas(density) }
+    val canvas = remember { NativeCanvas(density, tileCacheBytes(context)) }
     var status by remember { mutableStateOf<Int?>(null) }
     var overlay by remember { mutableStateOf(BuildConfig.DEBUG && !settings.epaper) }
     var view by remember { mutableStateOf<CanvasView?>(null) }
@@ -165,8 +186,10 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     DisposableEffect(Unit) {
         canvas.onPage = { page = it }
         canvas.onMenu = { if (epaper) menu = !menu }
+        activity?.trimMemory = { canvas.trim(it) }
         onDispose {
             activity?.keyTurn = null
+            activity?.trimMemory = null
             // Stop the render thread before the canvas goes.
             view?.release()
             view?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
@@ -316,3 +339,11 @@ private fun openDescriptor(context: android.content.Context, uri: Uri): ParcelFi
         android.util.Log.w("LaminaReader", "cannot open $uri", e)
         null
     }
+
+/** GPU memory for tiles: smaller on 4 GB devices, to stay within the app's memory ceiling there. */
+private fun tileCacheBytes(context: android.content.Context): Long {
+    val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return 0
+    val info = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+    val mib = if (am.isLowRamDevice || info.totalMem <= (9L shl 29)) 48L else 192L  // 4.5 GiB
+    return mib shl 20
+}

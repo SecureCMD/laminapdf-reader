@@ -11,8 +11,11 @@ package com.laminapdf.reader
  * The shared canvas (C++). Created and destroyed on the main thread; frames come from the render thread of
  * [CanvasView]. Events arrive on the main thread, inside the calls that cause them.
  */
-class NativeCanvas(density: Float) {
-    private var handle: Long = nativeCreate(density)
+/** cacheBytes: GPU memory for tiles (0 = the canvas default). */
+class NativeCanvas(density: Float, cacheBytes: Long = 0) {
+    private var handle: Long = nativeCreate(density, cacheBytes)
+    private val life = Any()
+    private val trimmer = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     /** Set by the view: asks it for a frame. Called on the main thread. */
     var onFrameRequested: (() -> Unit)? = null
@@ -57,10 +60,22 @@ class NativeCanvas(density: Float) {
 
     fun stats(out: FloatArray) = nativeStats(handle, out)
 
+    /** Memory pressure (1 moderate or in the background, 2 critical): frees what the screen does not show. */
+    fun trim(level: Int) {
+        if (trimmer.isShutdown) return
+        trimmer.execute {
+            // May wait for a tile render: never on the UI thread. The lock keeps the canvas alive meanwhile.
+            synchronized(life) { if (handle != 0L) nativeTrim(handle, level) }
+        }
+    }
+
     /** After the render thread has stopped. */
     fun release() {
-        if (handle != 0L) nativeDestroy(handle)
-        handle = 0L
+        synchronized(life) {
+            if (handle != 0L) nativeDestroy(handle)
+            handle = 0L
+        }
+        trimmer.shutdown()
     }
 
     @Suppress("unused") // called from native code
@@ -76,7 +91,7 @@ class NativeCanvas(density: Float) {
         }
     }
 
-    private external fun nativeCreate(density: Float): Long
+    private external fun nativeCreate(density: Float, cacheBytes: Long): Long
     private external fun nativeDestroy(handle: Long)
     private external fun nativeOpenFd(handle: Long, fd: Int): Int
     private external fun nativePageCount(handle: Long): Int
@@ -91,6 +106,7 @@ class NativeCanvas(density: Float) {
     private external fun nativeGoToPage(handle: Long, page: Int)
     private external fun nativeCurrentPage(handle: Long): Int
     private external fun nativeFit(handle: Long)
+    private external fun nativeTrim(handle: Long, level: Int)
     private external fun nativeZoomBy(handle: Long, factor: Float)
     private external fun nativeSetDisplay(handle: Long, epaper: Boolean, fullEvery: Int, flash: Boolean, darkness: Float, saturation: Float, previewMs: Int)
     private external fun nativeRefresh(handle: Long, full: Boolean)
