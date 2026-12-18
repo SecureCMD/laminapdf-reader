@@ -394,7 +394,7 @@ TEST_CASE("memory pressure frees what the screen does not show, and the screen c
     lpr_canvas_stats later;
     lpr_canvas_stats_init(&later);
     lpr_canvas_get_stats(f.canvas, &later);
-    CHECK(later.cache_bytes > after.cache_bytes);  // prefetch comes again once the pressure is gone
+    CHECK(later.cache_bytes >= before.cache_bytes);  // prefetch comes again once the pressure is gone
     std::filesystem::remove(path);
 }
 
@@ -630,12 +630,8 @@ TEST_CASE("e-paper presents final frames only, previews while fingers move") {
 TEST_CASE("contents: the outline with its targets, going to a section and the section being read") {
     using lpr::test::OutlineSpec;
     const std::vector<OutlineSpec> items = {
-        {"Intro", 0, 0, 792, true, ""},
-        {"Part A", 0, 2, NAN, true, ""},
-        {"A.1", 1, 2, 396, true, ""},
-        {"A.2", 1, 4, 692, true, ""},
-        {"Part B", 0, 6, NAN, false, "b"},
-        {"B.1", 1, 7, 500, true, ""},
+        {"Intro", 0, 0, 792, true, ""}, {"Part A", 0, 2, NAN, true, ""},   {"A.1", 1, 2, 396, true, ""},
+        {"A.2", 1, 4, 692, true, ""},   {"Part B", 0, 6, NAN, false, "b"}, {"B.1", 1, 7, 500, true, ""},
     };
     const std::string path = writeTemp("lpr_canvas_outline.pdf", lpr::test::makePdfWithOutline(10, items));
     Fixture f;
