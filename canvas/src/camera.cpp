@@ -39,9 +39,13 @@ void Camera::resize(int w, int h) {
     clamp();
 }
 
+const Rect& Camera::unit() const {
+    return layout_->spread(layout_->spreadOf(std::clamp(page_, 0, layout_->count() - 1)));
+}
+
 double Camera::fitPageZoom() const {
     if (!layout_ || layout_->count() == 0) return fitWidthZoom();
-    const Rect& r = layout_->page(std::clamp(page_, 0, layout_->count() - 1));
+    const Rect& r = unit();
     return std::min(vw_ / r.w, vh_ / r.h);
 }
 
@@ -59,8 +63,8 @@ int Camera::page() const {
     if (!layout_ || layout_->count() == 0) return 0;
     if (paged_) return std::clamp(page_, 0, layout_->count() - 1);
     int first = 0, last = -1;
-    layout_->pagesIn(y_, y_ + vh_ / zoom_, &first, &last);
-    return first <= last ? first : std::clamp(first, 0, layout_->count() - 1);
+    layout_->pagesIn(visible(), &first, &last);
+    return std::clamp(first, 0, layout_->count() - 1);
 }
 
 void Camera::setPaged(bool paged) {
@@ -68,15 +72,18 @@ void Camera::setPaged(bool paged) {
     const int p = page();
     flinging_ = zooming_ = false;
     paged_ = paged;
-    page_ = p;
     if (paged_) {
-        fitPage();
+        goToPage(p);
     } else {
         zoom_ = fitWidthZoom();
-        x_ = 0;
-        y_ = layout_ && layout_->count() > 0 ? layout_->page(p).y - Layout::kGap : 0;
-        clamp();
+        goToPage(p);
     }
+}
+
+void Camera::relayout(int page) {
+    flinging_ = zooming_ = false;
+    if (!paged_) zoom_ = fitWidthZoom();
+    goToPage(page);
 }
 
 void Camera::goToPage(int page) {
@@ -84,19 +91,25 @@ void Camera::goToPage(int page) {
     page = std::clamp(page, 0, layout_->count() - 1);
     flinging_ = zooming_ = false;
     if (paged_) {
-        page_ = page;
+        page_ = layout_->spreadFirst(layout_->spreadOf(page));
         fitPage();
-    } else {
-        y_ = layout_->page(page).y - Layout::kGap;
-        clamp();
+        return;
     }
+    const Rect& r = layout_->spread(layout_->spreadOf(page));
+    if (!layout_->horizontal())
+        y_ = r.y - Layout::kGap;
+    else if (!layout_->rightToLeft())
+        x_ = r.x - Layout::kGap;
+    else
+        x_ = r.right() + Layout::kGap - vw_ / zoom_;
+    clamp();
 }
 
 void Camera::goToPoint(int page, double y) {
     if (!layout_ || layout_->count() == 0) return;
     if (paged_ || !(y > 0)) return goToPage(page);
     page = std::clamp(page, 0, layout_->count() - 1);
-    flinging_ = zooming_ = false;
+    goToPage(page);
     const Rect& r = layout_->page(page);
     y_ = r.y + std::min(y, 1.0) * r.h - Layout::kGap;
     clamp();
@@ -106,45 +119,57 @@ void Camera::turn(int delta) {
     if (!layout_ || layout_->count() == 0 || delta == 0) return;
     flinging_ = zooming_ = false;
     if (!paged_) {
-        // One screen down or up, keeping a little of the previous one in view.
-        panBy(0, -double(delta) * vh_ * (1 - stepOverlap));
+        // One screen along the flow, keeping a little of the previous one in view.
+        if (!layout_->horizontal())
+            panBy(0, -double(delta) * vh_ * (1 - stepOverlap));
+        else
+            panBy((layout_->rightToLeft() ? 1 : -1) * double(delta) * vw_ * (1 - stepOverlap), 0);
         return;
     }
-    const Rect& r = layout_->page(page_);
+    const Rect& r = unit();
+    const bool rtl = layout_->rightToLeft();
+    const int s = layout_->spreadOf(page_);
     const double viewW = vw_ / zoom_, viewH = vh_ / zoom_, eps = 0.5 / zoom_;
     const double stepX = viewW * (1 - stepOverlap), stepY = viewH * (1 - stepOverlap);
-    // Reading order across a zoomed page: left to right, then the next row from the left.
+    // Reading order across a zoomed spread: along the row (left to right, or right to left), then the next
+    // row from its start.
+    const double rowStart = rtl ? r.right() - viewW : r.x, rowEnd = rtl ? r.x : r.right() - viewW;
+    const double dir = rtl ? -1 : 1;
+    const bool atRowEnd = rtl ? x_ <= rowEnd + eps : x_ >= rowEnd - eps;
+    const bool atRowStart = rtl ? x_ >= rowStart - eps : x_ <= rowStart + eps;
     if (delta > 0) {
-        if (x_ + viewW < r.right() - eps) {
-            x_ += stepX;
+        if (!atRowEnd) {
+            x_ += dir * stepX;
         } else if (y_ + viewH < r.bottom() - eps) {
-            x_ = r.x;
+            x_ = rowStart;
             y_ += stepY;
-        } else if (page_ + 1 < layout_->count()) {
+        } else if (s + 1 < layout_->spreadCount()) {
             const bool atFit = zoom_ <= fitPageZoom() * 1.001;
-            ++page_;
+            page_ = layout_->spreadFirst(s + 1);
             if (atFit) {
                 fitPage();
                 return;
             }
-            x_ = layout_->page(page_).x;
-            y_ = layout_->page(page_).y;
+            const Rect& n = unit();
+            x_ = rtl ? n.right() - viewW : n.x;
+            y_ = n.y;
         }
     } else {
-        if (x_ > r.x + eps) {
-            x_ -= stepX;
+        if (!atRowStart) {
+            x_ -= dir * stepX;
         } else if (y_ > r.y + eps) {
-            x_ = r.right();
+            x_ = rowEnd;
             y_ -= stepY;
-        } else if (page_ > 0) {
+        } else if (s > 0) {
             const bool atFit = zoom_ <= fitPageZoom() * 1.001;
-            --page_;
+            page_ = layout_->spreadFirst(s - 1);
             if (atFit) {
                 fitPage();
                 return;
             }
-            x_ = layout_->page(page_).right();
-            y_ = layout_->page(page_).bottom();
+            const Rect& n = unit();
+            x_ = rtl ? n.x : n.right() - viewW;
+            y_ = n.bottom() - viewH;
         }
     }
     clamp();
@@ -152,23 +177,31 @@ void Camera::turn(int delta) {
 
 double Camera::fitWidthZoom() const {
     if (!layout_ || layout_->width() <= 0) return 1;
-    return vw_ / layout_->width();
+    return layout_->horizontal() ? vh_ / layout_->height() : vw_ / layout_->width();
 }
 
 void Camera::fitWidth() {
     zoom_ = fitWidthZoom();
-    x_ = 0;
+    // The start of the document: the top, or across from the left (from the right reading right to left).
+    x_ = layout_ && layout_->horizontal() && layout_->rightToLeft() ? layout_->width() : 0;
     y_ = 0;
     flinging_ = false;
     clamp();
 }
 
 void Camera::fitWidthKeeping(double f) {
-    const double docY = y_ + f * vh_ / zoom_;
-    zoom_ = fitWidthZoom();
-    x_ = 0;
-    y_ = docY - f * vh_ / zoom_;
     flinging_ = zooming_ = false;
+    if (layout_ && layout_->horizontal()) {
+        const double docX = x_ + f * vw_ / zoom_;
+        zoom_ = fitWidthZoom();
+        x_ = docX - f * vw_ / zoom_;
+        y_ = 0;
+    } else {
+        const double docY = y_ + f * vh_ / zoom_;
+        zoom_ = fitWidthZoom();
+        x_ = 0;
+        y_ = docY - f * vh_ / zoom_;
+    }
     clamp();
 }
 
@@ -195,7 +228,7 @@ void Camera::panBy(double dxPx, double dyPx) {
 }
 
 Rect Camera::bounds() const {
-    if (paged_ && layout_->count() > 0) return layout_->page(std::clamp(page_, 0, layout_->count() - 1));
+    if (paged_ && layout_->count() > 0) return unit();
     return {0, 0, layout_->width(), layout_->height()};
 }
 
@@ -280,10 +313,12 @@ Camera::Action Camera::release(double t) {
         // Taps act at once (no double tap here, so no wait): left and right zones turn, the centre opens the
         // menu. A swipe at fit turns too; on a zoomed page a drag only pans.
         if (!moved_ && t - downT_ <= pagedTapMaxTime) {
+            // Reading right to left, the left zone goes forward.
+            const int leftZone = layout_ && layout_->rightToLeft() ? +1 : -1;
             if (tapTurns && downX_ < vw_ * tapZone) {
-                turn(-1);
+                turn(leftZone);
             } else if (tapTurns && downX_ > vw_ * (1 - tapZone)) {
-                turn(+1);
+                turn(-leftZone);
             } else {
                 return Action::Menu;
             }
@@ -292,7 +327,9 @@ Camera::Action Camera::release(double t) {
         const bool atFit = zoom_ <= fitPageZoom() * 1.001;
         if (moved_ && atFit && !samples_.empty()) {
             const double dx = samples_.back().x - downX_, dy = samples_.back().y - downY_;
-            const double d = std::abs(dx) >= std::abs(dy) ? dx : dy;
+            const bool across = std::abs(dx) >= std::abs(dy);
+            // Forward: a swipe to the left (to the right reading right to left), or up.
+            const double d = across ? (layout_ && layout_->rightToLeft() ? -dx : dx) : dy;
             if (std::abs(d) >= swipeMin * vw_) turn(d < 0 ? +1 : -1);
             return Action::None;
         }

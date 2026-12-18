@@ -85,6 +85,7 @@ struct lpr_canvas {
     lp_document* doc = nullptr;
     std::vector<PageSpec> pages;
     Layout layout;
+    LayoutOptions layoutOptions;  // under docMutex
     std::unique_ptr<Scheduler> scheduler;
 
     // Document, pages and layout change only when a document is opened, under docMutex; the compositor holds
@@ -175,7 +176,7 @@ lpr_status adopt(lpr_canvas* c, lp_document* doc) {
         c->pages = pages;
         {
             std::lock_guard<std::mutex> lock(c->inputMutex);
-            c->layout.set(widths, heights);
+            c->layout.set(widths, heights, c->layoutOptions);
             c->camera.setLayout(&c->layout);
             c->camera.goToPage(0);
             if (c->camera.paged())
@@ -193,7 +194,7 @@ lpr_status adopt(lpr_canvas* c, lp_document* doc) {
 
 int baseLevel(const lpr_canvas* c) {
     // A whole-page fallback about 256 pixels wide (one tile), kept for every visible page.
-    const double w = std::max(1.0, c->layout.width() - 2 * Layout::kGap);
+    const double w = std::max(1.0, c->layout.maxPageWidth());
     return std::clamp(int(std::floor(2 * std::log2(256.0 / w))), kMinLevel, kMaxLevel);
 }
 
@@ -307,6 +308,37 @@ void lpr_canvas_options_init(lpr_canvas_options* o) {
     if (!o) return;
     std::memset(o, 0, sizeof *o);
     o->size = sizeof *o;
+}
+
+void lpr_canvas_layout_init(lpr_canvas_layout* l) {
+    if (!l) return;
+    std::memset(l, 0, sizeof *l);
+    l->size = sizeof *l;
+    l->cover_alone = 1;
+}
+
+void lpr_canvas_set_layout(lpr_canvas* c, const lpr_canvas_layout* l) {
+    if (!c || !l || l->size < sizeof *l) return;
+    LayoutOptions o;
+    o.horizontal = l->horizontal != 0;
+    o.spreads = l->spreads != 0;
+    o.coverAlone = l->cover_alone != 0;
+    o.rightToLeft = l->right_to_left != 0;
+    {
+        std::lock_guard<std::mutex> docLock(c->docMutex);
+        c->layoutOptions = o;
+        std::vector<double> widths, heights;
+        for (const PageSpec& s : c->pages) {
+            widths.push_back(s.width);
+            heights.push_back(s.height);
+        }
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        const int page = c->camera.page();
+        c->layout.set(std::move(widths), std::move(heights), o);
+        if (c->layout.count() > 0) c->camera.relayout(page);
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
 }
 
 void lpr_canvas_display_init(lpr_canvas_display* d) {
@@ -490,20 +522,43 @@ int lpr_canvas_outline_current(lpr_canvas* c, const lpr_outline* o) {
     std::lock_guard<std::mutex> lock(c->inputMutex);
     const Layout& layout = c->layout;
     if (layout.count() == 0) return -1;
+    // How far reading has gone, as a page number plus the part of that page read: the page under a point a
+    // quarter of the way down the screen, or, where whole pages are on screen side by side or one at a time,
+    // the last of them, read as far as the screen shows.
     const Rect v = c->camera.visible();
-    double point = v.y + 0.25 * v.h;
+    const double big = 1e12;
+    int read = 0;
+    double part = 0;
+    auto shown = [&](int page) {
+        const Rect& p = layout.page(page);
+        return std::clamp((std::min(v.bottom(), p.bottom()) - p.y) / p.h, 0.0, 1.0) - 1e-6;
+    };
+    int first = 0, last = -1;
     if (c->camera.paged()) {
-        const Rect& p = layout.page(std::clamp(c->camera.page(), 0, layout.count() - 1));
-        point = std::min(v.y + v.h, p.y + p.h) - 1e-3;  // all of the page on screen counts as read
+        read = layout.spreadLast(layout.spreadOf(std::clamp(c->camera.page(), 0, layout.count() - 1)));
+        part = shown(read);
+    } else if (!layout.horizontal()) {
+        const double point = v.y + 0.25 * v.h;
+        layout.pagesIn({-big, -big, 2 * big, point + big}, &first, &last);
+        read = std::max(0, last);
+        const Rect& p = layout.page(read);
+        part = std::clamp((point - p.y) / p.h, 0.0, 1.0);
+    } else {
+        const bool rtl = layout.rightToLeft();
+        const double point = rtl ? v.right() - 0.25 * v.w : v.x + 0.25 * v.w;
+        const Rect before = rtl ? Rect{point, -big, 2 * big, 2 * big} : Rect{-big, -big, point + big, 2 * big};
+        layout.pagesIn(before, &first, &last);
+        read = std::max(0, last);
+        part = shown(read);
     }
+    const double at = read + std::min(part, 0.9999);
     int best = -1;
     double bestAt = -1;
     for (int i = 0; i < int(o->items.size()); ++i) {
         const auto& it = o->items[size_t(i)];
         if (it.page < 0 || it.page >= layout.count()) continue;
-        const Rect& p = layout.page(it.page);
-        const double at = p.y + double(it.y) * p.h;
-        if (at <= point && at >= bestAt) best = i, bestAt = at;
+        const double key = it.page + std::clamp(double(it.y), 0.0, 0.9999);
+        if (key <= at && key >= bestAt) best = i, bestAt = key;
     }
     return best;
 }
@@ -671,9 +726,11 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     c->level = target;
     int first = 0, last = -1;
     if (cam.paged() && c->layout.count() > 0) {
-        first = last = cam.page();  // only the page read, even where the screen shows past its edges
+        // Only the spread read, even where the screen shows past its edges.
+        first = cam.page();
+        last = c->layout.spreadLast(c->layout.spreadOf(first));
     } else {
-        c->layout.pagesIn(view.y, view.bottom(), &first, &last);
+        c->layout.pagesIn(view, &first, &last);
     }
     c->firstVisible = cam.page();
 
@@ -862,38 +919,46 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     }
     std::vector<std::pair<double, TileKey>> pre;
     if (cam.paged() && c->layout.count() > 0) {
-        // The rest of a zoomed page, then the next and previous pages, so that turns show at once.
-        // A page of another size opens at its own fit, so at the level of that fit.
+        // The rest of a zoomed spread, then the next and previous spreads, so that turns show at once.
+        // A spread of another size opens at its own fit, so at the level of that fit.
         const int p = cam.page();
+        const int s = c->layout.spreadOf(p);
         const bool atFit = z <= cam.fitPageZoom() * 1.001;
+        const bool rtl = c->layout.rightToLeft();
         if (still && !atFit) {
-            // A zoomed page: the screens around this one (the next steps in reading order), not the whole
-            // page, which at a deep zoom is hundreds of tiles.
+            // A zoomed spread: the screens around this one (the next steps in reading order), not all of it,
+            // which at a deep zoom is hundreds of tiles.
             const Rect around{view.x - view.w, view.y - view.h, view.w * 3, view.h * 3};
-            addTiles(p, target, around, pre);
+            for (int i = p; i <= last; ++i) addTiles(i, target, around, pre);
         }
-        for (int n : {p + 1, p - 1}) {
-            if (n < 0 || n >= c->layout.count()) continue;
-            const Rect& nr = c->layout.page(n);
-            const int level = atFit ? levelFor(std::min(cam.viewWidth() / nr.w, cam.viewHeight() / nr.h)) : target;
-            addTiles(n, std::min(base, level), nr, pre);
-            if (!still) continue;
-            if (atFit) {
-                addTiles(n, level, nr, pre);
-            } else {
-                // Zoomed: only the screen a turn lands on (top left of the next page, bottom right of the
-                // previous one), not the whole page at this zoom.
-                const Rect landing = n > p ? Rect{nr.x, nr.y, view.w, view.h}
-                                           : Rect{nr.right() - view.w, nr.bottom() - view.h, view.w, view.h};
-                addTiles(n, level, landing, pre);
+        for (int ns : {s + 1, s - 1}) {
+            if (ns < 0 || ns >= c->layout.spreadCount()) continue;
+            const Rect& sr = c->layout.spread(ns);
+            const int level = atFit ? levelFor(std::min(cam.viewWidth() / sr.w, cam.viewHeight() / sr.h)) : target;
+            // Zoomed: only the screen a turn lands on (the start of the next spread, the end of the previous
+            // one), not the whole spread at this zoom.
+            const bool next = ns > s;
+            const double lx = next == rtl ? sr.x : sr.right() - view.w;
+            const Rect landing{lx, next ? sr.y : sr.bottom() - view.h, view.w, view.h};
+            for (int n = c->layout.spreadFirst(ns); n <= c->layout.spreadLast(ns); ++n) {
+                const Rect& nr = c->layout.page(n);
+                addTiles(n, std::min(base, level), nr, pre);
+                if (!still) continue;
+                addTiles(n, level, atFit ? nr : landing, pre);
             }
         }
     } else {
-        // One screen ahead in the direction of travel (down when at rest).
-        const double dir = cam.velocityY() < 0 ? -1 : 1;
-        const Rect ahead{view.x, view.y + dir * view.h, view.w, view.h};
+        // One screen ahead in the direction of travel (onwards in reading order when at rest).
+        Rect ahead = view;
+        if (!c->layout.horizontal()) {
+            ahead.y += (cam.velocityY() < 0 ? -1 : 1) * view.h;
+        } else {
+            const double v = cam.velocityX();
+            const double onwards = c->layout.rightToLeft() ? -1 : 1;
+            ahead.x += (v != 0 ? (v < 0 ? -1 : 1) : onwards) * view.w;
+        }
         int pf0 = 0, pf1 = -1;
-        c->layout.pagesIn(ahead.y, ahead.bottom(), &pf0, &pf1);
+        c->layout.pagesIn(ahead, &pf0, &pf1);
         for (int i = pf0; i <= pf1; ++i) {
             addTiles(i, base, c->layout.page(i), pre);
             if (!animating) addTiles(i, target, ahead, pre);

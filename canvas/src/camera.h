@@ -51,12 +51,16 @@ public:
 
     void setLayout(const Layout* layout) { layout_ = layout; }
     void resize(int w, int h);
-    void fitWidth();  // zoom to the layout's width, at the top
+    // "Width" is across the flow: the layout's width when pages go down, its height when they go across.
+    void fitWidth();  // zoom to the layout's width, at the start of the document
     // Zoom to the layout's width keeping the document point at this height of the screen (0 top, 1 bottom).
     void fitWidthKeeping(double screenFraction);
 
     // Reading mode. Switching keeps the page at the top of the screen.
     void setPaged(bool paged);
+    // After the layout changed (spreads, flow, direction): this page (read before the change), at the fit of
+    // the new layout.
+    void relayout(int page);
     bool paged() const { return paged_; }
     // The page read: in paged mode the page on screen, otherwise the first page at the top of the screen.
     int page() const;
@@ -88,6 +92,7 @@ public:
     double minZoom() const;
     // Velocity of the scroll in document points per second (for prefetch); 0 at rest.
     double velocityY() const { return flinging_ ? -vy_ / zoom_ : 0; }
+    double velocityX() const { return flinging_ ? -vx_ / zoom_ : 0; }
 
     // For tests and commands.
     void set(double x, double y, double zoom);
@@ -99,14 +104,16 @@ private:
         double t, x, y;
     };
     void clamp();
-    Rect bounds() const;  // where the view may go: the whole layout, or the page in paged mode
+    Rect bounds() const;
+    const Rect& unit()
+        const;  // paged: the spread read  // where the view may go: the whole layout, or the page in paged mode
     Action release(double t);
     void resetGestureReference(const std::vector<Pointer>& p);
     static void centroid(const std::vector<Pointer>& p, double* cx, double* cy, double* spread);
 
     const Layout* layout_ = nullptr;
     bool paged_ = false;
-    int page_ = 0;  // paged mode
+    int page_ = 0;  // paged mode: the first page of the spread read
     int vw_ = 1, vh_ = 1;
     double x_ = 0, y_ = 0, zoom_ = 1;
 
