@@ -139,15 +139,15 @@ TEST_CASE("layout stacks pages centred") {
     CHECK(near(l.page(1).y, Layout::kGap * 2 + 792));
     CHECK(near(l.height(), 792 + 300 + 792 + 4 * Layout::kGap));
     int a, b;
-    l.pagesIn(0, 20, &a, &b);
+    l.pagesIn({0, 0, 1, 20}, &a, &b);
     CHECK_EQ(a, 0);
     CHECK_EQ(b, 0);
-    l.pagesIn(0, 10, &a, &b);  // the top margin only
+    l.pagesIn({0, 0, 1, 10}, &a, &b);  // the top margin only
     CHECK(a > b);
-    l.pagesIn(800, 1200, &a, &b);
+    l.pagesIn({0, 800, 1, 400}, &a, &b);
     CHECK_EQ(a, 0);
     CHECK_EQ(b, 2);
-    l.pagesIn(805, 810, &a, &b);  // the gap between pages 0 and 1
+    l.pagesIn({0, 805, 1, 5}, &a, &b);  // the gap between pages 0 and 1
     CHECK(a > b);
 }
 
@@ -459,6 +459,150 @@ TEST_CASE("paged camera fits a page and turns with taps and swipes") {
     c.goToPage(2);
     c.turn(+1);  // last page: stays
     CHECK_EQ(c.page(), 2);
+}
+
+namespace {
+Layout letterPages(int n, const LayoutOptions& o) {
+    Layout l;
+    l.set(std::vector<double>(size_t(n), 612), std::vector<double>(size_t(n), 792), o);
+    return l;
+}
+}  // namespace
+
+TEST_CASE("spreads: pairs meet at one spine, the cover alone, mirrored right to left") {
+    LayoutOptions o;
+    o.spreads = true;
+    Layout l = letterPages(5, o);
+    CHECK_EQ(l.spreadCount(), 3);  // [0] [1 2] [3 4]
+    CHECK_EQ(l.spreadOf(0), 0);
+    CHECK_EQ(l.spreadOf(2), 1);
+    CHECK_EQ(l.spreadFirst(2), 3);
+    const double spine = Layout::kGap + 612 + Layout::kSpineGap / 2;
+    CHECK(near(l.width(), 2 * 612 + Layout::kSpineGap + 2 * Layout::kGap));
+    CHECK(near(l.page(0).x, spine + Layout::kSpineGap / 2));  // the cover on the right, like a book
+    CHECK(near(l.page(1).right(), spine - Layout::kSpineGap / 2));
+    CHECK(near(l.page(2).x, spine + Layout::kSpineGap / 2));
+    CHECK(near(l.page(1).y, l.page(2).y));
+    CHECK(l.page(3).y > l.page(1).bottom());
+    int a, b;
+    l.pagesIn({0, l.page(1).y + 10, 100, 10}, &a, &b);  // whole spreads: both pages of the row
+    CHECK_EQ(a, 1);
+    CHECK_EQ(b, 2);
+
+    o.rightToLeft = true;
+    Layout r = letterPages(5, o);
+    CHECK(r.page(0).right() < r.page(1).x + 1);  // cover on the left
+    CHECK(r.page(1).x > r.page(2).x);            // the earlier page on the right
+    o.coverAlone = false;
+    Layout n = letterPages(5, o);
+    CHECK_EQ(n.spreadCount(), 3);  // [0 1] [2 3] [4]
+    CHECK_EQ(n.spreadLast(0), 1);
+    CHECK(n.page(0).x > n.page(1).x);
+}
+
+TEST_CASE("horizontal flow: across from the left, or from the right reading right to left") {
+    LayoutOptions o;
+    o.horizontal = true;
+    Layout l = letterPages(4, o);
+    CHECK(near(l.height(), 792 + 2 * Layout::kGap));
+    CHECK(l.page(1).x > l.page(0).right());
+    int a, b;
+    l.pagesIn({l.page(2).x + 1, 0, 10, 10}, &a, &b);
+    CHECK_EQ(a, 2);
+    CHECK_EQ(b, 2);
+    Camera c;
+    c.setLayout(&l);
+    c.resize(1000, 800);
+    CHECK(near(c.zoom(), 800 / l.height()));  // fit across the flow: the height
+    CHECK_EQ(c.page(), 0);
+    c.turn(+1);
+    CHECK(c.x() > 0);  // a screen to the right
+
+    o.rightToLeft = true;
+    Layout r = letterPages(4, o);
+    CHECK(r.page(0).x > r.page(3).x);
+    r.pagesIn({r.page(1).x + 1, 0, r.page(0).right() - r.page(1).x, 10}, &a, &b);
+    CHECK_EQ(a, 0);
+    CHECK_EQ(b, 1);
+    Camera d;
+    d.setLayout(&r);
+    d.resize(1000, 800);
+    d.fitWidth();
+    CHECK_EQ(d.page(), 0);  // starts at the right end
+    CHECK(near(d.x() + 1000 / d.zoom(), r.width()));
+    const double x0 = d.x();
+    d.turn(+1);
+    CHECK(d.x() < x0);  // forward goes left
+    d.goToPage(2);
+    CHECK_EQ(d.page(), 2);
+}
+
+TEST_CASE("paged spreads turn by pairs; right to left, the left zone and a swipe to the right go forward") {
+    LayoutOptions o;
+    o.spreads = true;
+    o.rightToLeft = true;
+    Layout l = letterPages(6, o);  // [0] [1 2] [3 4] [5]
+    Camera c;
+    c.setLayout(&l);
+    c.setPaged(true);
+    c.resize(1200, 800);
+    CHECK_EQ(c.page(), 0);
+    c.goToPage(2);
+    CHECK_EQ(c.page(), 1);  // the spread's first page
+    CHECK(near(c.zoom(), std::min(1200 / l.spread(1).w, 800 / l.spread(1).h)));
+    double t = 1;
+    auto tap = [&](double x) {
+        c.touch({{1, x, 400}}, t, false);
+        t += 0.1;
+        c.touch({}, t, false);
+        t += 1;
+    };
+    tap(50);  // left zone: forward when reading right to left
+    CHECK_EQ(c.page(), 3);
+    tap(1150);
+    CHECK_EQ(c.page(), 1);
+    c.touch({{1, 300, 400}}, t, false);  // a swipe to the right
+    c.touch({{1, 500, 405}}, t + 0.05, false);
+    c.touch({{1, 700, 410}}, t + 0.1, false);
+    c.touch({}, t + 0.12, false);
+    CHECK_EQ(c.page(), 3);
+    c.turn(+1);
+    CHECK_EQ(c.page(), 5);
+    c.turn(+1);  // the last spread: stays
+    CHECK_EQ(c.page(), 5);
+}
+
+TEST_CASE("changing the layout keeps the page being read") {
+    const std::string path =
+        writeTemp("lpr_canvas_layout.pdf", lpr::test::makePdf(12, "Layout", 612, 792, "0 g 72 72 200 200 re f"));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 1000, 800);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    lpr_canvas_go_to_page(f.canvas, 5);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 5);
+    lpr_canvas_layout l;
+    lpr_canvas_layout_init(&l);
+    CHECK_EQ(l.cover_alone, 1);
+    l.spreads = 1;
+    lpr_canvas_set_layout(f.canvas, &l);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 5);  // [5 6] with the cover alone
+    l.spreads = 0;
+    l.horizontal = 1;
+    l.right_to_left = 1;
+    lpr_canvas_set_layout(f.canvas, &l);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 5);
+    f.settle(t);
+    lpr_canvas_stats s;
+    lpr_canvas_stats_init(&s);
+    lpr_canvas_get_stats(f.canvas, &s);
+    CHECK(s.tiles_cached > 0);
+    CHECK_EQ(s.first_visible_page, 5);
+    lpr_canvas_set_paged(f.canvas, 1);
+    lpr_canvas_turn(f.canvas, 1);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 6);
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("continuous e-paper reading opens the menu with a centre tap") {

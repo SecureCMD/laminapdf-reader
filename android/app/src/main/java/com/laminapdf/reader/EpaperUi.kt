@@ -209,6 +209,20 @@ fun EpaperSettings(settings: ReaderSettings, onClose: () -> Unit) {
                     if (settings.paged) 1 else 0,
                 ) { settings.paged = it == 1 }
             }
+            Setting(stringResource(R.string.two_pages), null) {
+                Choices(
+                    listOf(stringResource(R.string.off), stringResource(R.string.on), stringResource(R.string.cover_alone)),
+                    listOf(ReaderSettings.SPREADS_NONE, ReaderSettings.SPREADS_PAIRS, ReaderSettings.SPREADS_COVER),
+                    settings.spreads,
+                ) { settings.spreads = it }
+            }
+            Setting(stringResource(R.string.direction), null) {
+                Choices(
+                    listOf(stringResource(R.string.left_to_right), stringResource(R.string.right_to_left)),
+                    listOf(0, 1),
+                    if (settings.rightToLeft) 1 else 0,
+                ) { settings.rightToLeft = it == 1 }
+            }
             Setting(stringResource(R.string.show_page_number), null) {
                 Choices(
                     listOf(stringResource(R.string.on), stringResource(R.string.off)),

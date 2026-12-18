@@ -62,6 +62,19 @@ int lpr_canvas_page_count(const lpr_canvas* canvas);
 /* Paged: one page fills the screen; taps on the left and right thirds and swipes turn pages, the centre
    sends LPR_EVENT_MENU, and a zoomed page is read in steps of one screen. Otherwise one continuous strip. */
 void lpr_canvas_set_paged(lpr_canvas* canvas, int paged);
+
+/* How pages are laid out. Changing it keeps the page being read. */
+typedef struct lpr_canvas_layout {
+    uint32_t size;
+    int horizontal;    /* continuous reading across instead of down (fit then means the screen height)   */
+    int spreads;       /* two pages side by side                                                          */
+    int cover_alone;   /* with spreads: the first page alone, as a book's cover (default on)              */
+    int right_to_left; /* the earlier page of a pair on the right, spreads across from the right; side
+                          taps and swipes go forward to the left                                         */
+} lpr_canvas_layout;
+
+void lpr_canvas_layout_init(lpr_canvas_layout* layout);
+void lpr_canvas_set_layout(lpr_canvas* canvas, const lpr_canvas_layout* layout);
 /* Paged: whether taps on the side zones turn pages (on by default; off when pages turn with keys only). */
 void lpr_canvas_set_tap_turns(lpr_canvas* canvas, int on);
 /* Next (+1) or previous (-1) screen in reading order (page keys, volume keys). */

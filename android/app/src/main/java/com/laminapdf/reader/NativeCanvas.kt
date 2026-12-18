@@ -42,6 +42,10 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         nativeTouch(handle, count, ids, xy, timeNs, cancelled)
 
     fun setPaged(paged: Boolean) = nativeSetPaged(handle, paged)
+
+    /** spreads: 0 one page, 1 two pages, 2 two pages with the cover alone. Keeps the page being read. */
+    fun setLayout(horizontal: Boolean, spreads: Int, rightToLeft: Boolean) =
+        nativeSetLayout(handle, horizontal, spreads, rightToLeft)
     fun setTapTurns(on: Boolean) = nativeSetTapTurns(handle, on)
     fun turn(delta: Int) = nativeTurn(handle, delta)
     fun goToPage(page: Int) = nativeGoToPage(handle, page)
@@ -137,6 +141,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private external fun nativeDraw(handle: Long, frameTimeNs: Long): Int
     private external fun nativeTouch(handle: Long, count: Int, ids: IntArray, xy: FloatArray, timeNs: Long, cancelled: Boolean)
     private external fun nativeSetPaged(handle: Long, paged: Boolean)
+    private external fun nativeSetLayout(handle: Long, horizontal: Boolean, spreads: Int, rightToLeft: Boolean)
     private external fun nativeSetTapTurns(handle: Long, on: Boolean)
     private external fun nativeTurn(handle: Long, delta: Int)
     private external fun nativeGoToPage(handle: Long, page: Int)

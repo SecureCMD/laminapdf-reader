@@ -16,6 +16,13 @@ struct ViewerView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var sidebar = false
     @State private var section = -1
+    @AppStorage("spreads") private var spreads = PageLayout.Spreads.single.rawValue
+    @AppStorage("across") private var across = false
+    @AppStorage("rightToLeft") private var rightToLeft = false
+
+    private var layout: PageLayout {
+        PageLayout(spreads: PageLayout.Spreads(rawValue: spreads) ?? .single, across: across, rightToLeft: rightToLeft)
+    }
     private let poll = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
 
     private var docked: Bool { sizeClass == .regular }
@@ -50,6 +57,11 @@ struct ViewerView: View {
                 }
             }
         }
+        .onAppear { doc.canvas.setLayout(layout) }
+        .onChange(of: layout) { l in
+            doc.canvas.setLayout(l)
+            doc.page = doc.canvas.currentPage
+        }
         .onReceive(poll) { _ in
             guard sidebar, let outline = doc.outline else { return }
             let s = doc.canvas.currentSection(outline)
@@ -78,6 +90,18 @@ struct ViewerView: View {
                 Text("\(doc.pageCount) pages").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            Menu("View") {
+                Picker("Pages", selection: $spreads) {
+                    Text("One page").tag(PageLayout.Spreads.single.rawValue)
+                    Text("Two pages").tag(PageLayout.Spreads.pairs.rawValue)
+                    Text("Two pages, cover alone").tag(PageLayout.Spreads.cover.rawValue)
+                }
+                Picker("Scroll", selection: $across) {
+                    Text("Scroll down").tag(false)
+                    Text("Scroll across").tag(true)
+                }
+                Toggle("Right to left", isOn: $rightToLeft)
+            }
             Button("Fit") { doc.canvas.fit() }
         }
         .padding(.horizontal, 16)

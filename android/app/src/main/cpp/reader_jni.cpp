@@ -141,6 +141,18 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetPaged(JNI
     lpr_canvas_set_paged(bridge(h)->canvas, on ? 1 : 0);
 }
 
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetLayout(JNIEnv*, jobject, jlong h,
+                                                                              jboolean horizontal, jint spreads,
+                                                                              jboolean rightToLeft) {
+    lpr_canvas_layout l;
+    lpr_canvas_layout_init(&l);
+    l.horizontal = horizontal ? 1 : 0;
+    l.spreads = spreads != 0 ? 1 : 0;
+    l.cover_alone = spreads == 2 ? 1 : 0;
+    l.right_to_left = rightToLeft ? 1 : 0;
+    lpr_canvas_set_layout(bridge(h)->canvas, &l);
+}
+
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetTapTurns(JNIEnv*, jobject, jlong h,
                                                                                 jboolean on) {
     lpr_canvas_set_tap_turns(bridge(h)->canvas, on ? 1 : 0);

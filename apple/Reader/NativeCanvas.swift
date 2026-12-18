@@ -66,6 +66,17 @@ final class NativeCanvas: @unchecked Sendable {
     func goTo(page: Int, y: Float) { lpr_canvas_go_to(handle, Int32(page), y) }
     func fit() { lpr_canvas_fit(handle) }
 
+    /// How pages are laid out; keeps the page being read.
+    func setLayout(_ layout: PageLayout) {
+        var l = lpr_canvas_layout()
+        lpr_canvas_layout_init(&l)
+        l.horizontal = layout.across ? 1 : 0
+        l.spreads = layout.spreads == .single ? 0 : 1
+        l.cover_alone = layout.spreads == .cover ? 1 : 0
+        l.right_to_left = layout.rightToLeft ? 1 : 0
+        lpr_canvas_set_layout(handle, &l)
+    }
+
     func touch(ids: [Int32], xy: [Float], timeNs: Int64, cancelled: Bool) {
         ids.withUnsafeBufferPointer { i in
             xy.withUnsafeBufferPointer { p in
@@ -86,6 +97,13 @@ final class NativeCanvas: @unchecked Sendable {
     }
 
     func currentSection(_ outline: Outline) -> Int { Int(lpr_canvas_outline_current(handle, outline.handle)) }
+}
+
+struct PageLayout: Equatable {
+    enum Spreads: String { case single, pairs, cover }
+    var spreads: Spreads = .single
+    var across = false
+    var rightToLeft = false
 }
 
 struct OutlineItem: Identifiable {

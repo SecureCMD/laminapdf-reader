@@ -44,6 +44,16 @@
     <string name="pages">Pages</string>
     <string name="one_at_a_time">One at a time</string>
     <string name="continuous">Continuous</string>
+    <string name="view">View</string>
+    <string name="one_page">One page</string>
+    <string name="two_pages">Two pages</string>
+    <string name="two_pages_cover">Two pages, cover alone</string>
+    <string name="scroll_down">Scroll down</string>
+    <string name="scroll_across">Scroll across</string>
+    <string name="right_to_left">Right to left</string>
+    <string name="cover_alone">Cover alone</string>
+    <string name="direction">Direction</string>
+    <string name="left_to_right">Left to right</string>
     <string name="show_page_number">Show page number</string>
     <string name="refresh_mode_hint">The screen\'s update mode for this app (speed or quality) is set in the device\'s own e-paper settings.</string>
 </resources>

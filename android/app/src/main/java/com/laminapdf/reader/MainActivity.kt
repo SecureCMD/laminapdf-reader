@@ -34,6 +34,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -178,6 +181,11 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
 
     // Display settings go to the canvas whenever they change.
+    LaunchedEffect(settings.spreads, settings.horizontal, settings.rightToLeft, epaper) {
+        // Across scrolling is for the continuous screen; e-paper reads by pages.
+        canvas.setLayout(settings.horizontal && !epaper, settings.spreads, settings.rightToLeft)
+        page = canvas.currentPage
+    }
     LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view) {
         canvas.setDisplay(
             epaper = epaper,
@@ -282,6 +290,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 title = title,
                 onBack = onClose,
                 onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
+                settings = settings,
             )
         }
         Row(Modifier.weight(1f)) {
@@ -339,7 +348,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
 
 /** Top app bar: back to the library, the title, and the contents button when the document has an outline. */
 @Composable
-private fun ViewerTopBar(title: String, onBack: () -> Unit, onContents: (() -> Unit)?) {
+private fun ViewerTopBar(title: String, onBack: () -> Unit, onContents: (() -> Unit)?, settings: ReaderSettings) {
     Row(
         Modifier.fillMaxWidth().background(Color.White).statusBarsPadding().height(56.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -354,6 +363,36 @@ private fun ViewerTopBar(title: String, onBack: () -> Unit, onContents: (() -> U
             overflow = TextOverflow.Ellipsis,
         )
         if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
+        ViewMenu(settings)
+    }
+}
+
+/** How pages are laid out: one or two pages, down or across, and the reading direction. */
+@Composable
+private fun ViewMenu(settings: ReaderSettings) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) { Text(stringResource(R.string.view), fontSize = 16.sp) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            @Composable
+            fun item(label: Int, checked: Boolean, onClick: () -> Unit) = DropdownMenuItem(
+                text = { Text((if (checked) "✓  " else "     ") + stringResource(label), fontSize = 16.sp) },
+                onClick = {
+                    onClick()
+                    open = false
+                },
+            )
+            item(R.string.one_page, settings.spreads == ReaderSettings.SPREADS_NONE) { settings.spreads = ReaderSettings.SPREADS_NONE }
+            item(R.string.two_pages, settings.spreads == ReaderSettings.SPREADS_PAIRS) { settings.spreads = ReaderSettings.SPREADS_PAIRS }
+            item(R.string.two_pages_cover, settings.spreads == ReaderSettings.SPREADS_COVER) {
+                settings.spreads = ReaderSettings.SPREADS_COVER
+            }
+            HorizontalDivider()
+            item(R.string.scroll_down, !settings.horizontal) { settings.horizontal = false }
+            item(R.string.scroll_across, settings.horizontal) { settings.horizontal = true }
+            HorizontalDivider()
+            item(R.string.right_to_left, settings.rightToLeft) { settings.rightToLeft = !settings.rightToLeft }
+        }
     }
 }
 
