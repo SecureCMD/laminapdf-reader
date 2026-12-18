@@ -100,7 +100,11 @@ class MainActivity : ComponentActivity() {
     private fun documentFrom(intent: Intent?): Uri? {
         if (intent == null) return null
         if (intent.action == Intent.ACTION_VIEW) return intent.data
-        if (BuildConfig.DEBUG) intent.getStringExtra("path")?.let { return Uri.fromFile(File(it)) }
+        if (BuildConfig.DEBUG) {
+            // Panel tuning trials: --ei preview_ms 40 --es fast_mode A2P
+            Epaper.tuning = Epaper.Tuning(intent.getIntExtra("preview_ms", 0), intent.getStringExtra("fast_mode"))
+            intent.getStringExtra("path")?.let { return Uri.fromFile(File(it)) }
+        }
         return null
     }
 }
@@ -144,6 +148,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
             flash = Epaper.panel == null,  // the panel does full refreshes itself where it can
             textDarkness = if (epaper) settings.textDarkness.toFloat() else 0f,
             saturation = 1f,
+            previewMs = Epaper.tuning.previewMs,
         )
         canvas.setPaged(epaper && settings.paged)
         canvas.setTapTurns(settings.turnWith != ReaderSettings.TURN_KEYS)

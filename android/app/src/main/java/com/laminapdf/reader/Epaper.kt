@@ -21,6 +21,15 @@ object Epaper {
 
     /** Update modes for the canvas's frames, or null. */
     val panel: BooxPanel? by lazy { if (detected) BooxPanel.create() else null }
+
+    /** Debug builds: preview interval (0 = default) and fast mode name, for trials on a device. */
+    data class Tuning(val previewMs: Int = 0, val fastMode: String? = null)
+
+    var tuning = Tuning()
+        set(value) {
+            field = value
+            panel?.setFast(value.fastMode)
+        }
 }
 
 /** BOOX firmware: each frame carries its update mode (fast preview, quality, full refresh). */
@@ -29,7 +38,16 @@ class BooxPanel private constructor() {
     fun mark(surface: Surface, width: Int, height: Int, update: Int): Boolean =
         nativeMark(surface, width, height, update)
 
+    /** Fast mode for previews: A2P (default), A2Q, GU or DU. */
+    fun setFast(name: String?) {
+        val mode = name ?: "A2P"
+        val ok = nativeSetFast(FAST_MODES.indexOf(mode).coerceAtLeast(1))
+        Log.i("LaminaReader", "BOOX fast mode $mode: ${if (ok) "set" else "unavailable"}")
+    }
+
     companion object {
+        private val FAST_MODES = listOf("A2Q", "A2P", "GU", "DU")
+
         fun create(): BooxPanel? {
             val ok = try {
                 NativeCanvas.ensureLoaded()
@@ -42,6 +60,7 @@ class BooxPanel private constructor() {
         }
 
         @JvmStatic private external fun nativeInit(): Boolean
+        @JvmStatic private external fun nativeSetFast(index: Int): Boolean
         @JvmStatic private external fun nativeMark(surface: Surface, width: Int, height: Int, update: Int): Boolean
     }
 }

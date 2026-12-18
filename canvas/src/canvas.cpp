@@ -39,7 +39,7 @@ constexpr uint32_t kPaper = 0xFFFFFFFF;             // a page whose tiles are no
 constexpr double kUploadBudgetMs = 2.5;             // at least one tile per frame is uploaded
 constexpr double kWaitUploadBudgetMs = 40;          // e-paper at rest, page not final: nothing moves on screen
 constexpr int kStatsWindow = 120;
-constexpr int64_t kPreviewIntervalNs = 80'000'000;   // e-paper: at most ~12 previews a second
+constexpr int64_t kPreviewIntervalNs = 40'000'000;   // e-paper default: at most ~25 previews a second
 constexpr int64_t kSettleTimeoutNs = 2'000'000'000;  // e-paper: show what is ready if tiles take longer
 constexpr float kDarknessGamma = 0.45f;              // gamma added per step of text darkness
 constexpr int64_t kFlashNs = 200'000'000;            // e-paper: how long the black frame of a flash stays
@@ -589,7 +589,10 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
             // Fingers move: a light preview with whatever is ready, a few times a second.
             c->settleStartNs = 0;
             if (changed || uploaded > 0) {
-                if (frameTimeNs - c->lastPresentNs >= kPreviewIntervalNs) {
+                const int64_t interval = display.preview_interval_ms > 0
+                                             ? int64_t(display.preview_interval_ms) * 1'000'000
+                                             : kPreviewIntervalNs;
+                if (frameTimeNs - c->lastPresentNs >= interval) {
                     present = true;
                     update = LPR_UPDATE_FAST;
                 } else {

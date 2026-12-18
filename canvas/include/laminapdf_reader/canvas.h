@@ -75,12 +75,13 @@ void lpr_canvas_fit(lpr_canvas* canvas);
 
 typedef struct lpr_canvas_display {
     uint32_t size;
-    int epaper;             /* final content only, no motion; frames carry a screen update kind          */
-    int full_refresh_every; /* e-paper: quality updates between full refreshes; 0 = never                */
-    int full_refresh_flash; /* e-paper without a panel interface: a full refresh shows one black frame,
-                               then the page (the panel redraws every pixel and clears ghosting)        */
-    float text_darkness;    /* 0 = as rendered, up to 3 = darkest (thin lines and grey text darker)      */
-    float saturation;       /* 1 = as rendered; above 1 for colour e-paper                               */
+    int epaper;              /* final content only, no motion; frames carry a screen update kind          */
+    int full_refresh_every;  /* e-paper: quality updates between full refreshes; 0 = never                */
+    int full_refresh_flash;  /* e-paper without a panel interface: a full refresh shows one black frame,
+                                then the page (the panel redraws every pixel and clears ghosting)        */
+    float text_darkness;     /* 0 = as rendered, up to 3 = darkest (thin lines and grey text darker)      */
+    float saturation;        /* 1 = as rendered; above 1 for colour e-paper                               */
+    int preview_interval_ms; /* e-paper: least time between previews while fingers move; 0 = default    */
 } lpr_canvas_display;
 
 void lpr_canvas_display_init(lpr_canvas_display* display);

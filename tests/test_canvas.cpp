@@ -534,7 +534,7 @@ TEST_CASE("e-paper presents final frames only, previews while fingers move") {
     int pageEvents = 0;
     for (auto& [e, v] : f.events) pageEvents += e == LPR_EVENT_PAGE;
     CHECK_EQ(pageEvents, 3);
-    // A pinch: fast previews, at most one per 80 ms, then one final frame after the fingers lift.
+    // A pinch: fast previews, at most one per 40 ms, then one final frame after the fingers lift.
     shown.clear();
     const int32_t ids[2] = {1, 2};
     float spread = 100;
@@ -547,8 +547,8 @@ TEST_CASE("e-paper presents final frames only, previews while fingers move") {
         if (r & LPR_DRAW_PRESENT) shown.push_back(lpr_canvas_draw_update(r));
     }
     const size_t previews = shown.size();
-    CHECK(previews >= 3);
-    CHECK(previews <= 8);  // 30 frames of 16.7 ms = 500 ms
+    CHECK(previews >= 6);
+    CHECK(previews <= 14);  // 30 frames of 16.7 ms = 500 ms
     for (lpr_update u : shown) CHECK(u == LPR_UPDATE_FAST);
     lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
     run(400);

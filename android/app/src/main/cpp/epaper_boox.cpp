@@ -12,12 +12,15 @@
 #include <jni.h>
 #include <pthread.h>
 
+#include <initializer_list>
+
 namespace {
 
 struct Panel {
     JavaVM* vm = nullptr;
     jmethodID addEpdc = nullptr;  // Surface.addEpdc([I)V
     jint fast = 0, quality = 0, full = 0;
+    jint fastModes[4] = {};  // A2 quality, A2 performance, GU, DU (0 = absent)
 };
 
 Panel panel;
@@ -42,8 +45,11 @@ void* lookUp(void*) {
         add = nullptr;
     }
     if (add && helper) {
-        panel.fast = staticInt(env, helper, "UI_A2_QUALITY_MODE", 0);
-        if (!panel.fast) panel.fast = staticInt(env, helper, "UI_GU_MODE", 0);
+        const char* names[4] = {"UI_A2_QUALITY_MODE", "UI_A2_PERFORMANCE_MODE", "UI_GU_MODE", "UI_DU_MODE"};
+        for (int i = 0; i < 4; ++i) panel.fastModes[i] = staticInt(env, helper, names[i], 0);
+        // Previews: the fastest A2 mode where there is one (smoother motion, coarser while it lasts).
+        for (int i : {1, 0, 2})
+            if (!panel.fast) panel.fast = panel.fastModes[i];
         panel.quality = staticInt(env, helper, "UI_REGAL_MODE", 0);
         panel.full = staticInt(env, helper, "UI_GC_MODE", 0);
         if (panel.fast && panel.quality && panel.full) panel.addEpdc = add;
@@ -67,6 +73,13 @@ JNIEXPORT jboolean JNICALL Java_com_laminapdf_reader_BooxPanel_nativeInit(JNIEnv
     if (pthread_create(&t, nullptr, lookUp, nullptr) != 0) return JNI_FALSE;
     pthread_join(t, nullptr);
     return panel.addEpdc ? JNI_TRUE : JNI_FALSE;
+}
+
+// Chooses the mode for previews among those the device has (index into Panel::fastModes).
+JNIEXPORT jboolean JNICALL Java_com_laminapdf_reader_BooxPanel_nativeSetFast(JNIEnv*, jclass, jint index) {
+    if (!panel.addEpdc || index < 0 || index >= 4 || !panel.fastModes[index]) return JNI_FALSE;
+    panel.fast = panel.fastModes[index];
+    return JNI_TRUE;
 }
 
 // Before the buffer is queued: the whole surface gets the mode for this update kind
