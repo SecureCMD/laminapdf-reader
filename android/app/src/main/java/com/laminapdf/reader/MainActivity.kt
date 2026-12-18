@@ -241,6 +241,27 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         }
         onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
+    // A hardware keyboard: arrows scroll, Space turns, Home and End, Ctrl with + - 0 zooms.
+    fun keyboard(e: KeyEvent): Boolean {
+        val line = 48 * density
+        val down = e.action == KeyEvent.ACTION_DOWN
+        val handled = when (e.keyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> { if (down) canvas.scroll(0f, line); true }
+            KeyEvent.KEYCODE_DPAD_UP -> { if (down) canvas.scroll(0f, -line); true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { if (down) canvas.scroll(line, 0f); true }
+            KeyEvent.KEYCODE_DPAD_LEFT -> { if (down) canvas.scroll(-line, 0f); true }
+            KeyEvent.KEYCODE_SPACE -> { if (down) canvas.turn(if (e.isShiftPressed) -1 else 1); true }
+            KeyEvent.KEYCODE_MOVE_HOME -> { if (down) canvas.goToPage(0); true }
+            KeyEvent.KEYCODE_MOVE_END -> { if (down) canvas.goToPage(canvas.pageCount - 1); true }
+            KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_NUMPAD_ADD ->
+                e.isCtrlPressed.also { if (it && down) canvas.zoomBy(1.25f) }
+            KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT ->
+                e.isCtrlPressed.also { if (it && down) canvas.zoomBy(0.8f) }
+            KeyEvent.KEYCODE_0 -> e.isCtrlPressed.also { if (it && down) canvas.fit() }
+            else -> false
+        }
+        return handled
+    }
     DisposableEffect(epaper, settings.turnWith) {
         val volume = epaper && settings.turnWith != ReaderSettings.TURN_TAPS
         activity?.keyTurn = { e ->
@@ -258,7 +279,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 else -> 0
             }
             if (delta != 0 && e.action == KeyEvent.ACTION_DOWN) canvas.turn(delta)
-            delta != 0 || zoom > 0f
+            delta != 0 || zoom > 0f || keyboard(e)
         }
         onDispose { activity?.keyTurn = null }
     }

@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Choreographer
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -58,6 +59,21 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
 
     /** Stops the render thread and frees GPU objects; call before [NativeCanvas.release]. */
     fun release() = renderer.quit()
+
+    /** Mouse wheels and touchpads: scroll, or zoom around the pointer with Ctrl. */
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.action != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(event)
+        val v = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        val h = event.getAxisValue(MotionEvent.AXIS_HSCROLL)
+        if (event.metaState and KeyEvent.META_CTRL_ON != 0) {
+            canvas.zoomAt(if (v > 0) 1.15f else if (v < 0) 1 / 1.15f else 1f, event.x, event.y)
+        } else {
+            // One wheel notch is about three lines; the axis is positive when the wheel turns away.
+            val step = 64 * resources.displayMetrics.density
+            canvas.scroll(h * step, -v * step)
+        }
+        return true
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
