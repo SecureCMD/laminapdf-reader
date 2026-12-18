@@ -87,6 +87,16 @@ void Camera::goToPage(int page) {
     }
 }
 
+void Camera::goToPoint(int page, double y) {
+    if (!layout_ || layout_->count() == 0) return;
+    if (paged_ || !(y > 0)) return goToPage(page);
+    page = std::clamp(page, 0, layout_->count() - 1);
+    flinging_ = zooming_ = false;
+    const Rect& r = layout_->page(page);
+    y_ = r.y + std::min(y, 1.0) * r.h - Layout::kGap;
+    clamp();
+}
+
 void Camera::turn(int delta) {
     if (!layout_ || layout_->count() == 0 || delta == 0) return;
     flinging_ = zooming_ = false;

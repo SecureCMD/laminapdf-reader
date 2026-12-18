@@ -61,6 +61,8 @@ public:
     // Next (+1) or previous (-1) screen in reading order: a step across a zoomed page, else the next page.
     void turn(int delta);
     void goToPage(int page);
+    // A point y (0..1 of the page height) at the top of the screen; paged, the whole page.
+    void goToPoint(int page, double y);
     void fitPage();  // paged mode: the whole page on screen
     double fitPageZoom() const;
 

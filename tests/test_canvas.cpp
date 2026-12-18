@@ -626,3 +626,78 @@ TEST_CASE("e-paper presents final frames only, previews while fingers move") {
     CHECK(f.rec->clear != 0xFF000000u);
     std::filesystem::remove(path);
 }
+
+TEST_CASE("contents: the outline with its targets, going to a section and the section being read") {
+    using lpr::test::OutlineSpec;
+    const std::vector<OutlineSpec> items = {
+        {"Intro", 0, 0, 792, true, ""},
+        {"Part A", 0, 2, NAN, true, ""},
+        {"A.1", 1, 2, 396, true, ""},
+        {"A.2", 1, 4, 692, true, ""},
+        {"Part B", 0, 6, NAN, false, "b"},
+        {"B.1", 1, 7, 500, true, ""},
+    };
+    const std::string path = writeTemp("lpr_canvas_outline.pdf", lpr::test::makePdfWithOutline(10, items));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    lpr_outline* o = nullptr;
+    CHECK_EQ(lpr_canvas_outline(f.canvas, &o), LPR_OK);
+    CHECK_EQ(lpr_outline_count(o), 6);
+    lpr_outline_item it;
+    lpr_outline_item_init(&it);
+    CHECK_EQ(lpr_outline_get(o, 0, &it), LPR_OK);
+    CHECK_EQ(std::string(it.title), "Intro");
+    CHECK_EQ(std::string(it.label), "1");
+    CHECK_EQ(it.page, 0);
+    CHECK(near(it.y, 0));
+    CHECK_EQ(lpr_outline_get(o, 1, &it), LPR_OK);
+    CHECK_EQ(it.child_count, 2);
+    CHECK_EQ(it.open, 1);
+    CHECK_EQ(it.depth, 0);
+    CHECK_EQ(lpr_outline_get(o, 2, &it), LPR_OK);
+    CHECK_EQ(it.parent, 1);
+    CHECK_EQ(it.depth, 1);
+    CHECK_EQ(it.page, 2);
+    CHECK(near(it.y, 0.5, 1e-4));
+    CHECK_EQ(lpr_outline_get(o, 4, &it), LPR_OK);  // a named destination
+    CHECK_EQ(std::string(it.title), "Part B");
+    CHECK_EQ(it.open, 0);
+    CHECK_EQ(it.page, 6);
+    CHECK_EQ(std::string(it.label), "7");
+    CHECK_EQ(lpr_outline_get(o, 6, &it), LPR_ERR_ARGUMENT);
+
+    // Continuous: the section whose start is above a quarter of the screen.
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), 0);
+    lpr_canvas_go_to(f.canvas, 2, 0.5f);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 2);
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), 2);
+    lpr_canvas_go_to(f.canvas, 4, 100.0f / 792);
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), 3);
+    lpr_canvas_go_to_page(f.canvas, 5);  // still within A.2
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), 3);
+    lpr_canvas_go_to(f.canvas, 7, 292.0f / 792);
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), 5);
+    lpr_canvas_go_to_page(f.canvas, 0);
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), 0);
+
+    // Paged: everything on the page on screen counts as read.
+    lpr_canvas_set_paged(f.canvas, 1);
+    lpr_canvas_go_to_page(f.canvas, 2);
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), 2);
+    lpr_canvas_go_to(f.canvas, 3, 0.9f);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 3);
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), 2);
+
+    // An outline outlives its document but no longer tracks.
+    const std::string plain = writeTemp("lpr_canvas_plain.pdf", lpr::test::makePdf(3));
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, plain.c_str(), nullptr), LPR_OK);
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), -1);
+    lpr_outline_close(o);
+    CHECK_EQ(lpr_canvas_outline(f.canvas, &o), LPR_OK);  // a document without an outline
+    CHECK_EQ(lpr_outline_count(o), 0);
+    CHECK_EQ(lpr_canvas_outline_current(f.canvas, o), -1);
+    lpr_outline_close(o);
+    std::filesystem::remove(path);
+    std::filesystem::remove(plain);
+}

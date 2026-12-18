@@ -17,6 +17,7 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -124,6 +125,16 @@ struct lpr_canvas {
 
     std::mutex statsMutex;  // guards the copies read by lpr_canvas_get_stats
     lpr_canvas_stats published{};
+};
+
+struct lpr_outline {
+    struct Item {
+        std::string title, label;
+        int depth = 0, parent = -1, childCount = 0, open = 0, page = -1;
+        float y = 0;
+    };
+    std::vector<Item> items;
+    uint64_t generation = 0;  // of the document it came from
 };
 
 namespace {
@@ -381,6 +392,120 @@ int lpr_canvas_current_page(lpr_canvas* c) {
     if (!c) return 0;
     std::lock_guard<std::mutex> lock(c->inputMutex);
     return c->camera.page();
+}
+
+void lpr_canvas_go_to(lpr_canvas* c, int page, float y) {
+    if (c) command(c, [&](Camera& cam) { cam.goToPoint(page, y); });
+}
+
+namespace {
+
+// Where a destination's view starts below the top of the page, 0..1 of its displayed height.
+float targetY(const lp_page_box& b, const lp_action& a) {
+    const double w = std::abs(b.x1 - b.x0), h = std::abs(b.y1 - b.y0);
+    double from = NAN, size = h;
+    switch (b.rotate) {
+        case 90: from = a.left - std::min(b.x0, b.x1), size = w; break;
+        case 180: from = a.top - std::min(b.y0, b.y1); break;
+        case 270: from = std::max(b.x0, b.x1) - a.left, size = w; break;
+        default: from = std::max(b.y0, b.y1) - a.top; break;
+    }
+    if (!std::isfinite(from) || !(size > 0)) return 0;
+    return float(std::clamp(from / size, 0.0, 1.0));
+}
+
+}  // namespace
+
+lpr_status lpr_canvas_outline(lpr_canvas* c, lpr_outline** out) {
+    if (!c || !out) return LPR_ERR_ARGUMENT;
+    *out = nullptr;
+    auto* o = new (std::nothrow) lpr_outline;
+    if (!o) return LPR_ERR_MEMORY;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    o->generation = c->docGeneration;
+    lp_outline* src = nullptr;
+    if (c->doc && lp_document_outline(c->doc, &src) == LP_OK && src) {
+        const int n = lp_outline_count(src);
+        o->items.reserve(size_t(std::max(0, n)));
+        for (int i = 0; i < n; ++i) {
+            lp_outline_item it;
+            lp_outline_item_init(&it);
+            lp_action a;
+            lp_action_init(&a);
+            lpr_outline::Item item;
+            if (lp_outline_get(src, i, &it) == LP_OK) {
+                item.title = it.title ? it.title : "";
+                item.depth = it.depth, item.parent = it.parent, item.childCount = it.child_count, item.open = it.open;
+            }
+            if (lp_outline_action(src, i, &a) == LP_OK && a.kind == LP_ACTION_GOTO) {
+                if (a.page < 0 && a.name) lp_document_find_dest(c->doc, a.name, &a);  // a named destination
+                if (a.page >= 0 && a.page < int(c->pages.size())) {
+                    item.page = a.page;
+                    item.y = targetY(c->pages[size_t(a.page)].box, a);
+                    char buf[64];
+                    const size_t len = lp_document_page_label(c->doc, a.page, buf, sizeof buf);
+                    item.label = len > 0 ? std::string(buf) : std::to_string(a.page + 1);
+                }
+            }
+            o->items.push_back(std::move(item));
+        }
+        lp_outline_close(src);
+    }
+    *out = o;
+    return LPR_OK;
+}
+
+void lpr_outline_close(lpr_outline* o) {
+    delete o;
+}
+
+int lpr_outline_count(const lpr_outline* o) {
+    return o ? int(o->items.size()) : 0;
+}
+
+void lpr_outline_item_init(lpr_outline_item* item) {
+    if (!item) return;
+    std::memset(item, 0, sizeof *item);
+    item->size = sizeof *item;
+    item->title = item->label = "";
+    item->parent = item->page = -1;
+}
+
+lpr_status lpr_outline_get(const lpr_outline* o, int index, lpr_outline_item* out) {
+    if (!o || !out || out->size < sizeof(lpr_outline_item) || index < 0 || index >= int(o->items.size()))
+        return LPR_ERR_ARGUMENT;
+    const auto& it = o->items[size_t(index)];
+    out->title = it.title.c_str();
+    out->label = it.label.c_str();
+    out->depth = it.depth, out->parent = it.parent, out->child_count = it.childCount, out->open = it.open;
+    out->page = it.page;
+    out->y = it.y;
+    return LPR_OK;
+}
+
+int lpr_canvas_outline_current(lpr_canvas* c, const lpr_outline* o) {
+    if (!c || !o) return -1;
+    std::lock_guard<std::mutex> docLock(c->docMutex);
+    if (o->generation != c->docGeneration) return -1;
+    std::lock_guard<std::mutex> lock(c->inputMutex);
+    const Layout& layout = c->layout;
+    if (layout.count() == 0) return -1;
+    const Rect v = c->camera.visible();
+    double point = v.y + 0.25 * v.h;
+    if (c->camera.paged()) {
+        const Rect& p = layout.page(std::clamp(c->camera.page(), 0, layout.count() - 1));
+        point = std::min(v.y + v.h, p.y + p.h) - 1e-3;  // all of the page on screen counts as read
+    }
+    int best = -1;
+    double bestAt = -1;
+    for (int i = 0; i < int(o->items.size()); ++i) {
+        const auto& it = o->items[size_t(i)];
+        if (it.page < 0 || it.page >= layout.count()) continue;
+        const Rect& p = layout.page(it.page);
+        const double at = p.y + double(it.y) * p.h;
+        if (at <= point && at >= bestAt) best = i, bestAt = at;
+    }
+    return best;
 }
 
 void lpr_canvas_stats_init(lpr_canvas_stats* s) {

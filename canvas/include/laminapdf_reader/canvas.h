@@ -72,6 +72,37 @@ int lpr_canvas_current_page(lpr_canvas* canvas);
 void lpr_canvas_zoom_by(lpr_canvas* canvas, float factor);
 /* Zoom to the whole page (paged) or to the width of the pages (continuous). */
 void lpr_canvas_fit(lpr_canvas* canvas);
+/* Shows a point of a page, y from its top in 0..1 of its height: at the top of the screen when continuous;
+   paged, the whole page. */
+void lpr_canvas_go_to(lpr_canvas* canvas, int page, float y);
+
+/* ---- contents (any thread) ------------------------------------------------------------------------- */
+
+/* A section of the outline. Strings are UTF-8 and live as long as the outline. */
+typedef struct lpr_outline_item {
+    uint32_t size;
+    const char* title;
+    const char* label; /* the target page's label ("iv", "A-3") or number ("12"); "" when none            */
+    int depth;         /* 0 at the top level                                                             */
+    int parent;        /* index of the parent item, -1 at the top level                                  */
+    int child_count;   /* children follow their parent directly (pre-order)                              */
+    int open;          /* shown expanded by default                                                      */
+    int page;          /* target page, 0-based; -1 when the item leads nowhere in this document          */
+    float y;           /* target below the top of the page, 0..1 of its height                           */
+} lpr_outline_item;
+
+typedef struct lpr_outline lpr_outline;
+
+/* A copy of the open document's outline, owned by the caller; empty when the document has none. */
+lpr_status lpr_canvas_outline(lpr_canvas* canvas, lpr_outline** out);
+void lpr_outline_close(lpr_outline* outline);
+int lpr_outline_count(const lpr_outline* outline);
+void lpr_outline_item_init(lpr_outline_item* item);
+lpr_status lpr_outline_get(const lpr_outline* outline, int index, lpr_outline_item* out);
+/* The item of the section being read: the last target before the reading point (a quarter down the screen
+   when continuous, the end of the page on screen when paged). -1 before the first section, or when the
+   outline belongs to another document. */
+int lpr_canvas_outline_current(lpr_canvas* canvas, const lpr_outline* outline);
 
 typedef struct lpr_canvas_display {
     uint32_t size;
