@@ -201,7 +201,13 @@ private class RenderThread(private val canvas: NativeCanvas) : Choreographer.Fra
             if (update != NativeCanvas.UPDATE_NORMAL && s != null) panel?.mark(s, width, height, update)
             if (BuildConfig.DEBUG && NativeCanvas.updateOf(r) != NativeCanvas.UPDATE_NORMAL) {
                 canvas.stats(stats)
-                Log.d(TAG, "present update=%d settle=%.0f ms frame=%.1f ms".format(NativeCanvas.updateOf(r), stats[18], stats[0]))
+                Log.d(
+                    TAG,
+                    "present update=%d settle=%.0f ms frame=%.1f ms level=%d queued=%d busy=%d done=%d tile=%.1f ms".format(
+                        NativeCanvas.updateOf(r), stats[18], stats[0], stats[15].toInt(), stats[7].toInt(),
+                        stats[8].toInt(), stats[9].toInt(), stats[10],
+                    ),
+                )
             }
             if (!EGL14.eglSwapBuffers(display, window)) {
                 val error = EGL14.eglGetError()

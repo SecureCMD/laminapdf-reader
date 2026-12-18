@@ -181,6 +181,12 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     DisposableEffect(epaper, settings.turnWith) {
         val volume = epaper && settings.turnWith != ReaderSettings.TURN_TAPS
         activity?.keyTurn = { e ->
+            val zoom = when (e.keyCode) {
+                KeyEvent.KEYCODE_ZOOM_IN -> 2f
+                KeyEvent.KEYCODE_ZOOM_OUT -> 0.5f
+                else -> 0f
+            }
+            if (zoom > 0f && e.action == KeyEvent.ACTION_DOWN) canvas.zoomBy(zoom)
             val delta = when (e.keyCode) {
                 KeyEvent.KEYCODE_PAGE_DOWN -> 1
                 KeyEvent.KEYCODE_PAGE_UP -> -1
@@ -189,7 +195,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 else -> 0
             }
             if (delta != 0 && e.action == KeyEvent.ACTION_DOWN) canvas.turn(delta)
-            delta != 0
+            delta != 0 || zoom > 0f
         }
         onDispose { activity?.keyTurn = null }
     }

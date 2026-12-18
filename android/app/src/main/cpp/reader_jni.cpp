@@ -154,6 +154,10 @@ JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCurrentPage(
     return lpr_canvas_current_page(bridge(h)->canvas);
 }
 
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeZoomBy(JNIEnv*, jobject, jlong h, jfloat f) {
+    lpr_canvas_zoom_by(bridge(h)->canvas, f);
+}
+
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeFit(JNIEnv*, jobject, jlong h) {
     lpr_canvas_fit(bridge(h)->canvas);
 }

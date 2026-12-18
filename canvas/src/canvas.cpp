@@ -37,6 +37,7 @@ constexpr uint32_t kBackground = 0xFFE8E8EC;        // around the pages
 constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;  // e-paper: no grey band to flash
 constexpr uint32_t kPaper = 0xFFFFFFFF;             // a page whose tiles are not ready
 constexpr double kUploadBudgetMs = 2.5;             // at least one tile per frame is uploaded
+constexpr double kWaitUploadBudgetMs = 40;          // e-paper at rest, page not final: nothing moves on screen
 constexpr int kStatsWindow = 120;
 constexpr int64_t kPreviewIntervalNs = 80'000'000;   // e-paper: at most ~12 previews a second
 constexpr int64_t kSettleTimeoutNs = 2'000'000'000;  // e-paper: show what is ready if tiles take longer
@@ -345,6 +346,11 @@ void lpr_canvas_go_to_page(lpr_canvas* c, int page) {
     if (c) command(c, [&](Camera& cam) { cam.goToPage(page); });
 }
 
+void lpr_canvas_zoom_by(lpr_canvas* c, float factor) {
+    if (!c || !(factor > 0)) return;
+    command(c, [&](Camera& cam) { cam.zoomAround(factor, cam.viewWidth() / 2.0, cam.viewHeight() / 2.0); });
+}
+
 void lpr_canvas_fit(lpr_canvas* c) {
     if (c) command(c, [&](Camera& cam) { cam.paged() ? cam.fitPage() : cam.fitWidth(); });
 }
@@ -548,9 +554,15 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     };
     bool complete = allSharp();
     if (epaper && still && !complete) {
-        // E-paper at rest, page not final yet: nothing moves, so every finished tile can go up now.
-        uploaded += uploadTiles(c, 1e9);
-        complete = allSharp();
+        // E-paper at rest, page not final yet: nothing moves, so upload more, but only until the screen is
+        // complete and within a bounded time (workers keep finishing prefetch tiles meanwhile).
+        const auto waitStart = std::chrono::steady_clock::now();
+        while (!complete && msSince(waitStart) < kWaitUploadBudgetMs) {
+            const size_t n = uploadTiles(c, 4);
+            if (n == 0) break;
+            uploaded += n;
+            complete = allSharp();
+        }
     }
 
     // Should this frame reach the screen, and how?
@@ -689,13 +701,27 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         // A page of another size opens at its own fit, so at the level of that fit.
         const int p = cam.page();
         const bool atFit = z <= cam.fitPageZoom() * 1.001;
-        if (still) addTiles(p, target, c->layout.page(p), pre);
+        if (still && !atFit) {
+            // A zoomed page: the screens around this one (the next steps in reading order), not the whole
+            // page, which at a deep zoom is hundreds of tiles.
+            const Rect around{view.x - view.w, view.y - view.h, view.w * 3, view.h * 3};
+            addTiles(p, target, around, pre);
+        }
         for (int n : {p + 1, p - 1}) {
             if (n < 0 || n >= c->layout.count()) continue;
             const Rect& nr = c->layout.page(n);
             const int level = atFit ? levelFor(std::min(cam.viewWidth() / nr.w, cam.viewHeight() / nr.h)) : target;
             addTiles(n, std::min(base, level), nr, pre);
-            if (still) addTiles(n, level, nr, pre);
+            if (!still) continue;
+            if (atFit) {
+                addTiles(n, level, nr, pre);
+            } else {
+                // Zoomed: only the screen a turn lands on (top left of the next page, bottom right of the
+                // previous one), not the whole page at this zoom.
+                const Rect landing = n > p ? Rect{nr.x, nr.y, view.w, view.h}
+                                           : Rect{nr.right() - view.w, nr.bottom() - view.h, view.w, view.h};
+                addTiles(n, level, landing, pre);
+            }
         }
     } else {
         // One screen ahead in the direction of travel (down when at rest).

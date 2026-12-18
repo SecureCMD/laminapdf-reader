@@ -44,6 +44,7 @@ class NativeCanvas(density: Float) {
     fun goToPage(page: Int) = nativeGoToPage(handle, page)
     val currentPage: Int get() = nativeCurrentPage(handle)
     fun fit() = nativeFit(handle)
+    fun zoomBy(factor: Float) = nativeZoomBy(handle, factor)
     fun setDisplay(epaper: Boolean, fullRefreshEvery: Int, flash: Boolean, textDarkness: Float, saturation: Float) =
         nativeSetDisplay(handle, epaper, fullRefreshEvery, flash, textDarkness, saturation)
     fun refresh(full: Boolean) = nativeRefresh(handle, full)
@@ -84,6 +85,7 @@ class NativeCanvas(density: Float) {
     private external fun nativeGoToPage(handle: Long, page: Int)
     private external fun nativeCurrentPage(handle: Long): Int
     private external fun nativeFit(handle: Long)
+    private external fun nativeZoomBy(handle: Long, factor: Float)
     private external fun nativeSetDisplay(handle: Long, epaper: Boolean, fullEvery: Int, flash: Boolean, darkness: Float, saturation: Float)
     private external fun nativeRefresh(handle: Long, full: Boolean)
     private external fun nativeStats(handle: Long, out: FloatArray)

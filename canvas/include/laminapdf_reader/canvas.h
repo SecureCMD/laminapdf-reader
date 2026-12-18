@@ -68,6 +68,8 @@ void lpr_canvas_turn(lpr_canvas* canvas, int delta);
 void lpr_canvas_go_to_page(lpr_canvas* canvas, int page);
 /* The page read, 0-based: the page on screen when paged, else the first page at the top of the screen. */
 int lpr_canvas_current_page(lpr_canvas* canvas);
+/* Zoom by a factor around the centre of the screen (keyboard and menu zoom). */
+void lpr_canvas_zoom_by(lpr_canvas* canvas, float factor);
 /* Zoom to the whole page (paged) or to the width of the pages (continuous). */
 void lpr_canvas_fit(lpr_canvas* canvas);
 
