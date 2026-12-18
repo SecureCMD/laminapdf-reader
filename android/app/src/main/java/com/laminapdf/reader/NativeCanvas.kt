@@ -45,6 +45,42 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     fun setTapTurns(on: Boolean) = nativeSetTapTurns(handle, on)
     fun turn(delta: Int) = nativeTurn(handle, delta)
     fun goToPage(page: Int) = nativeGoToPage(handle, page)
+
+    /** A point of a page (y from its top, 0..1 of its height) at the top of the screen; paged, the page. */
+    fun goTo(page: Int, y: Float) = nativeGoTo(handle, page, y)
+
+    /** The open document's outline (empty when it has none). Off the main thread: it waits for a frame. */
+    fun outline(): Outline = synchronized(life) {
+        val o = if (handle != 0L) nativeOutline(handle) else 0L
+        if (o == 0L) return Outline.EMPTY
+        try {
+            val titles = nativeOutlineStrings(o, false)
+            val labels = nativeOutlineStrings(o, true)
+            val ints = nativeOutlineInts(o)
+            val ys = nativeOutlineYs(o)
+            val items = titles.indices.map { i ->
+                OutlineItem(
+                    title = String(titles[i], Charsets.UTF_8),
+                    label = String(labels[i], Charsets.UTF_8),
+                    depth = ints[i * 5],
+                    parent = ints[i * 5 + 1],
+                    childCount = ints[i * 5 + 2],
+                    open = ints[i * 5 + 3] != 0,
+                    page = ints[i * 5 + 4],
+                    y = ys[i],
+                )
+            }
+            Outline(o, items)
+        } catch (e: Throwable) {
+            nativeOutlineClose(o)
+            throw e
+        }
+    }
+
+    /** The item of the section being read, or -1. Off the main thread: it waits for a frame. */
+    fun currentSection(outline: Outline): Int = synchronized(life) {
+        synchronized(outline) { if (handle == 0L || outline.handle == 0L) -1 else nativeOutlineCurrent(handle, outline.handle) }
+    }
     val currentPage: Int get() = nativeCurrentPage(handle)
     fun fit() = nativeFit(handle)
     fun zoomBy(factor: Float) = nativeZoomBy(handle, factor)
@@ -111,6 +147,9 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private external fun nativeSetDisplay(handle: Long, epaper: Boolean, fullEvery: Int, flash: Boolean, darkness: Float, saturation: Float, previewMs: Int)
     private external fun nativeRefresh(handle: Long, full: Boolean)
     private external fun nativeStats(handle: Long, out: FloatArray)
+    private external fun nativeGoTo(handle: Long, page: Int, y: Float)
+    private external fun nativeOutline(handle: Long): Long
+    private external fun nativeOutlineCurrent(handle: Long, outline: Long): Int
 
     companion object {
         const val STATUS_OK = 0
@@ -129,11 +168,47 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         private const val EVENT_MENU = 1
         private const val EVENT_PAGE = 2
 
+        @JvmStatic private external fun nativeOutlineClose(outline: Long)
+        @JvmStatic private external fun nativeOutlineStrings(outline: Long, labels: Boolean): Array<ByteArray>
+        @JvmStatic private external fun nativeOutlineInts(outline: Long): IntArray
+        @JvmStatic private external fun nativeOutlineYs(outline: Long): FloatArray
+
+        internal fun closeOutline(outline: Long) = nativeOutlineClose(outline)
+
         /** Loads the native library (done by the first use of this class). */
         fun ensureLoaded() = Unit
 
         init {
             System.loadLibrary("lpr_jni")
         }
+    }
+}
+
+/** One section of a document's outline, in pre-order: children follow their parent. */
+class OutlineItem(
+    val title: String,
+    val label: String, // the target page's label or number; "" when the item leads nowhere
+    val depth: Int,
+    val parent: Int,
+    val childCount: Int,
+    val open: Boolean, // expanded by default
+    val page: Int, // 0-based; -1 when the item leads nowhere in this document
+    val y: Float, // target below the top of the page, 0..1 of its height
+)
+
+/** A copy of a document's outline; [close] frees the native part, which tracks the section being read. */
+class Outline internal constructor(handle: Long, val items: List<OutlineItem>) : AutoCloseable {
+    internal var handle: Long = handle
+        private set
+
+    override fun close() {
+        synchronized(this) {
+            if (handle != 0L) NativeCanvas.closeOutline(handle)
+            handle = 0L
+        }
+    }
+
+    companion object {
+        val EMPTY = Outline(0L, emptyList())
     }
 }

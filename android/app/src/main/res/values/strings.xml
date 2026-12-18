@@ -21,6 +21,9 @@
     <string name="darkness">Darkness %1$d</string>
     <string name="refresh">Refresh</string>
     <string name="back">Back</string>
+    <string name="contents">Contents</string>
+    <string name="outline">Outline</string>
+    <string name="close">Close</string>
     <string name="epaper">E-paper</string>
     <string name="epaper_mode">E-paper mode</string>
     <string name="epaper_detected">Detected: this device has an e-paper screen</string>

@@ -14,7 +14,9 @@
 #include <laminapdf_reader/canvas.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -197,6 +199,77 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeTouch(JNIEnv
         env->GetFloatArrayRegion(xy, 0, count * 2, xyv.data());
     }
     lpr_canvas_touch(bridge(h)->canvas, count, idv.data(), xyv.data(), timeNs, cancelled);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeGoTo(JNIEnv*, jobject, jlong h, jint page,
+                                                                         jfloat y) {
+    lpr_canvas_go_to(bridge(h)->canvas, page, y);
+}
+
+// The outline: a native copy read in one pass (strings as UTF-8 bytes: titles may hold any character).
+JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeOutline(JNIEnv*, jobject, jlong h) {
+    lpr_outline* o = nullptr;
+    return lpr_canvas_outline(bridge(h)->canvas, &o) == LPR_OK ? reinterpret_cast<jlong>(o) : 0;
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeOutlineClose(JNIEnv*, jclass, jlong o) {
+    lpr_outline_close(reinterpret_cast<lpr_outline*>(o));
+}
+
+JNIEXPORT jobjectArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeOutlineStrings(JNIEnv* env, jclass, jlong o,
+                                                                                           jboolean labels) {
+    const auto* outline = reinterpret_cast<const lpr_outline*>(o);
+    const int n = lpr_outline_count(outline);
+    jobjectArray out = env->NewObjectArray(n, env->FindClass("[B"), nullptr);
+    for (int i = 0; out && i < n; ++i) {
+        lpr_outline_item it;
+        lpr_outline_item_init(&it);
+        lpr_outline_get(outline, i, &it);
+        const char* text = labels ? it.label : it.title;
+        const jsize len = jsize(std::strlen(text));
+        jbyteArray bytes = env->NewByteArray(len);
+        if (!bytes) return nullptr;
+        env->SetByteArrayRegion(bytes, 0, len, reinterpret_cast<const jbyte*>(text));
+        env->SetObjectArrayElement(out, i, bytes);
+        env->DeleteLocalRef(bytes);
+    }
+    return out;
+}
+
+// Five numbers per item: depth, parent, child count, open, page.
+JNIEXPORT jintArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeOutlineInts(JNIEnv* env, jclass, jlong o) {
+    const auto* outline = reinterpret_cast<const lpr_outline*>(o);
+    const int n = lpr_outline_count(outline);
+    std::vector<jint> v(static_cast<size_t>(n) * 5);
+    for (int i = 0; i < n; ++i) {
+        lpr_outline_item it;
+        lpr_outline_item_init(&it);
+        lpr_outline_get(outline, i, &it);
+        const jint row[] = {it.depth, it.parent, it.child_count, it.open, it.page};
+        std::copy(row, row + 5, v.begin() + i * 5);
+    }
+    jintArray out = env->NewIntArray(jsize(v.size()));
+    if (out) env->SetIntArrayRegion(out, 0, jsize(v.size()), v.data());
+    return out;
+}
+
+JNIEXPORT jfloatArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeOutlineYs(JNIEnv* env, jclass, jlong o) {
+    const auto* outline = reinterpret_cast<const lpr_outline*>(o);
+    const int n = lpr_outline_count(outline);
+    std::vector<jfloat> v(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        lpr_outline_item it;
+        lpr_outline_item_init(&it);
+        lpr_outline_get(outline, i, &it);
+        v[size_t(i)] = it.y;
+    }
+    jfloatArray out = env->NewFloatArray(n);
+    if (out) env->SetFloatArrayRegion(out, 0, n, v.data());
+    return out;
+}
+
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeOutlineCurrent(JNIEnv*, jobject, jlong h, jlong o) {
+    return lpr_canvas_outline_current(bridge(h)->canvas, reinterpret_cast<const lpr_outline*>(o));
 }
 
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeStats(JNIEnv* env, jobject, jlong h,
