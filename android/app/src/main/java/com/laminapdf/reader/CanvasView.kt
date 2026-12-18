@@ -9,41 +9,55 @@ package com.laminapdf.reader
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.opengl.GLSurfaceView
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.view.Choreographer
 import android.view.MotionEvent
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import java.util.concurrent.CountDownLatch
 
 /**
- * Hosts the shared canvas on an OpenGL ES 3 surface. Frames are drawn only when the canvas asks for one
- * (input, an animation, a finished tile): nothing runs at rest.
+ * Hosts the shared canvas on an OpenGL ES 3 surface drawn by its own render thread. A frame runs only when
+ * the canvas asks for one (input, an animation, a finished tile), and it reaches the screen only when the
+ * canvas says so: on e-paper the canvas uploads tiles without presenting until the page is final.
  */
 @SuppressLint("ViewConstructor")
-class CanvasView(context: Context, private val canvas: NativeCanvas) : GLSurfaceView(context) {
+class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceView(context), SurfaceHolder.Callback {
     private val ids = IntArray(MAX_POINTERS)
     private val xy = FloatArray(MAX_POINTERS * 2)
-    private var attachedOnce = false
+    private val renderer = RenderThread(canvas)
+
+    /** E-paper update modes for presented frames, or null (set before frames are drawn). */
+    var panel: BooxPanel?
+        get() = renderer.panel
+        set(value) {
+            renderer.panel = value
+        }
 
     init {
-        setEGLContextClientVersion(3)
-        preserveEGLContextOnPause = true
-        setRenderer(object : Renderer {
-            override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-                // A new context: GPU objects from a previous one are gone.
-                canvas.gpuAttach(contextLost = attachedOnce)
-                attachedOnce = true
-            }
-
-            override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) = canvas.resize(width, height)
-
-            override fun onDrawFrame(gl: GL10?) {
-                if (canvas.draw(System.nanoTime())) requestRender()
-            }
-        })
-        renderMode = RENDERMODE_WHEN_DIRTY
-        canvas.onFrameRequested = { requestRender() }
+        holder.addCallback(this)
+        canvas.onFrameRequested = { renderer.requestFrame() }
     }
+
+    override fun surfaceCreated(holder: SurfaceHolder) = renderer.attach(holder.surface)
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+        renderer.resize(width, height)
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) = renderer.detach()
+
+    /** Stops the render thread and frees GPU objects; call before [NativeCanvas.release]. */
+    fun release() = renderer.quit()
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -82,5 +96,193 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : GLSurface
 
     private companion object {
         const val MAX_POINTERS = 10
+    }
+}
+
+/**
+ * EGL and frame pacing on one thread. The context outlives window surfaces (a 1x1 pbuffer keeps it current
+ * while the window is gone), so tiles stay on the GPU across pauses.
+ */
+private class RenderThread(private val canvas: NativeCanvas) : Choreographer.FrameCallback {
+    private val thread = HandlerThread("LaminaRender").apply { start() }
+    private val handler = Handler(thread.looper)
+    @Volatile var panel: BooxPanel? = null
+    private var width = 0
+    private var height = 0
+
+    // Render thread only.
+    private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var config: EGLConfig? = null
+    private var context: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var window: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var pbuffer: EGLSurface = EGL14.EGL_NO_SURFACE
+    private val stats = FloatArray(NativeCanvas.STATS_SIZE)
+    private var surface: Surface? = null
+    private var attachedOnce = false
+    private var scheduled = false
+    private lateinit var choreographer: Choreographer
+
+    init {
+        handler.post { choreographer = Choreographer.getInstance() }
+    }
+
+    /** Any thread. */
+    fun requestFrame() {
+        handler.post { schedule() }
+    }
+
+    fun attach(surface: Surface) {
+        handler.post {
+            this.surface = surface
+            createWindow()
+        }
+    }
+
+    private fun createWindow() {
+        val s = surface ?: return
+        if (!ensureContext()) return
+        window = EGL14.eglCreateWindowSurface(display, config, s, intArrayOf(EGL14.EGL_NONE), 0)
+        if (window == EGL14.EGL_NO_SURFACE) {
+            Log.w(TAG, "eglCreateWindowSurface failed: 0x%x".format(EGL14.eglGetError()))
+            return
+        }
+        makeCurrent(window)
+        canvas.refresh(false)  // a new window shows nothing of ours yet
+        schedule()
+    }
+
+    fun resize(width: Int, height: Int) {
+        handler.post {
+            this.width = width
+            this.height = height
+            canvas.resize(width, height)
+            schedule()
+        }
+    }
+
+    /** Blocks until the window surface is gone, as SurfaceHolder.Callback requires. */
+    fun detach() = runAndWait {
+        surface = null
+        if (window != EGL14.EGL_NO_SURFACE) {
+            makeCurrent(pbuffer)
+            EGL14.eglDestroySurface(display, window)
+            window = EGL14.EGL_NO_SURFACE
+        }
+    }
+
+    fun quit() {
+        runAndWait {
+            if (scheduled) choreographer.removeFrameCallback(this)
+            scheduled = false
+            if (context != EGL14.EGL_NO_CONTEXT) {
+                makeCurrent(if (window != EGL14.EGL_NO_SURFACE) window else pbuffer)
+                canvas.gpuDetach(contextLost = false)
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, window)
+                if (pbuffer != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, pbuffer)
+                EGL14.eglDestroyContext(display, context)
+                EGL14.eglTerminate(display)
+            }
+            window = EGL14.EGL_NO_SURFACE
+            pbuffer = EGL14.EGL_NO_SURFACE
+            context = EGL14.EGL_NO_CONTEXT
+        }
+        thread.quitSafely()
+        thread.join()
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        scheduled = false
+        if (window == EGL14.EGL_NO_SURFACE) return
+        val r = canvas.draw(frameTimeNanos)
+        if (r and NativeCanvas.DRAW_PRESENT != 0) {
+            val update = NativeCanvas.updateOf(r)
+            val s = surface
+            if (update != NativeCanvas.UPDATE_NORMAL && s != null) panel?.mark(s, width, height, update)
+            if (BuildConfig.DEBUG && NativeCanvas.updateOf(r) != NativeCanvas.UPDATE_NORMAL) {
+                canvas.stats(stats)
+                Log.d(
+                    TAG,
+                    "present update=%d settle=%.0f ms frame=%.1f ms level=%d queued=%d busy=%d done=%d tile=%.1f ms".format(
+                        NativeCanvas.updateOf(r), stats[18], stats[0], stats[15].toInt(), stats[7].toInt(),
+                        stats[8].toInt(), stats[9].toInt(), stats[10],
+                    ),
+                )
+            }
+            if (!EGL14.eglSwapBuffers(display, window)) {
+                val error = EGL14.eglGetError()
+                if (error == EGL14.EGL_CONTEXT_LOST) contextLost() else Log.w(TAG, "swap failed: 0x%x".format(error))
+            }
+        }
+        if (r and NativeCanvas.DRAW_AGAIN != 0) schedule()
+    }
+
+    private fun schedule() {
+        if (scheduled || window == EGL14.EGL_NO_SURFACE) return
+        scheduled = true
+        choreographer.postFrameCallback(this)
+    }
+
+    private fun ensureContext(): Boolean {
+        if (context != EGL14.EGL_NO_CONTEXT) return true
+        display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(display, version, 0, version, 1)) return false
+        val attributes = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+            EGL14.EGL_NONE,
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val count = IntArray(1)
+        if (!EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0) || count[0] == 0) return false
+        config = configs[0]
+        context = EGL14.eglCreateContext(
+            display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0,
+        )
+        if (context == EGL14.EGL_NO_CONTEXT) return false
+        pbuffer = EGL14.eglCreatePbufferSurface(
+            display, config, intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0,
+        )
+        makeCurrent(pbuffer)
+        // A new context: GPU objects from a previous one are gone.
+        canvas.gpuAttach(contextLost = attachedOnce)
+        attachedOnce = true
+        return true
+    }
+
+    private fun contextLost() {
+        Log.w(TAG, "EGL context lost")
+        EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        canvas.gpuDetach(contextLost = true)
+        if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, window)
+        if (pbuffer != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, pbuffer)
+        EGL14.eglDestroyContext(display, context)
+        window = EGL14.EGL_NO_SURFACE
+        pbuffer = EGL14.EGL_NO_SURFACE
+        context = EGL14.EGL_NO_CONTEXT
+        createWindow()  // a new context and window on the same surface; tiles are rendered again
+    }
+
+    private fun makeCurrent(surface: EGLSurface) {
+        if (!EGL14.eglMakeCurrent(display, surface, surface, context))
+            Log.w(TAG, "eglMakeCurrent failed: 0x%x".format(EGL14.eglGetError()))
+    }
+
+    private fun runAndWait(block: () -> Unit) {
+        val done = CountDownLatch(1)
+        handler.post {
+            try {
+                block()
+            } finally {
+                done.countDown()
+            }
+        }
+        done.await()
+    }
+
+    private companion object {
+        const val TAG = "LaminaReader"
     }
 }

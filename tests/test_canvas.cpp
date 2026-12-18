@@ -47,6 +47,7 @@ struct Recorder : Backend {
     std::map<uint32_t, Texture> textures;
     uint32_t next = 1;
     int frames = 0, fills = 0, draws = 0, destroyed = 0;
+    float gamma = 1, saturation = 1;
     uint32_t createTexture(int w, int h, const void* px) override {
         const auto* p = static_cast<const uint32_t*>(px);
         textures[next] = {w, h, p[size_t(h / 2) * size_t(w) + size_t(w / 2)]};
@@ -57,7 +58,9 @@ struct Recorder : Backend {
         ++destroyed;
     }
     void contextLost() override { textures.clear(); }
-    void begin(int, int, uint32_t) override {
+    uint32_t clear = 0;
+    void begin(int, int, uint32_t argb) override {
+        clear = argb;
         ++frames;
         fills = draws = 0;
     }
@@ -65,6 +68,10 @@ struct Recorder : Backend {
     void drawTexture(uint32_t t, int, int, int, int) override {
         CHECK(textures.count(t) == 1);
         ++draws;
+    }
+    void setTone(float g, float s) override {
+        gamma = g;
+        saturation = s;
     }
     void end() override {}
 };
@@ -80,6 +87,7 @@ struct Fixture {
     lpr_core* core = nullptr;
     lpr_canvas* canvas = nullptr;
     Recorder* rec = nullptr;
+    std::vector<std::pair<int, int>> events;  // kind, value
     explicit Fixture(int64_t cacheBytes = 0) {
         lpr_core_create(&core);
         lpr_canvas_options o;
@@ -87,6 +95,10 @@ struct Fixture {
         o.threads = 2;
         o.tile_size = 256;
         o.cache_bytes = cacheBytes;
+        o.event = [](void* user, lpr_canvas_event e, int v) {
+            static_cast<Fixture*>(user)->events.push_back({int(e), v});
+        };
+        o.event_user = this;
         lpr_canvas_create(core, &o, &canvas);
         auto r = std::make_unique<Recorder>();
         rec = r.get();
@@ -102,14 +114,14 @@ struct Fixture {
         for (int i = 0; i < 200; ++i) {
             waitIdle(canvas);
             t += 16'666'667;
-            if (!lpr_canvas_draw(canvas, t)) {
+            if (!(lpr_canvas_draw(canvas, t) & LPR_DRAW_AGAIN)) {
                 waitIdle(canvas);
                 lpr_canvas_stats s;
                 lpr_canvas_stats_init(&s);
                 lpr_canvas_get_stats(canvas, &s);
                 if (s.tiles_queued == 0 && s.tiles_rendering == 0) {
                     t += 16'666'667;
-                    if (!lpr_canvas_draw(canvas, t)) return;
+                    if (!(lpr_canvas_draw(canvas, t) & LPR_DRAW_AGAIN)) return;
                 }
             }
         }
@@ -335,7 +347,7 @@ TEST_CASE("canvas scrolls with a fling and keeps within the cache budget") {
     }
     lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
     int frames = 0;
-    while (lpr_canvas_draw(f.canvas, t) && frames < 2000) {
+    while ((lpr_canvas_draw(f.canvas, t) & LPR_DRAW_AGAIN) && frames < 2000) {
         t += 8'333'333;
         ++frames;
     }
@@ -348,5 +360,234 @@ TEST_CASE("canvas scrolls with a fling and keeps within the cache budget") {
     lpr_canvas_get_stats(f.canvas, &s);
     CHECK(s.cache_bytes <= (int64_t(6) << 20) || s.tiles_cached <= 40);
     CHECK(f.rec->destroyed > 0 || s.tiles_cached < 24);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("paged camera fits a page and turns with taps and swipes") {
+    Layout l = threePages();
+    Camera c;
+    c.setLayout(&l);
+    c.setPaged(true);
+    c.resize(600, 1000);
+    CHECK_EQ(c.page(), 0);
+    CHECK(near(c.zoom(), std::min(600 / 612.0, 1000 / 792.0)));
+    CHECK(near(c.x() + 300 / c.zoom(), l.page(0).x + 306));  // centred
+    double t = 1;
+    auto tap = [&](double x, double y) {
+        c.touch({{1, x, y}}, t, false);
+        t += 0.1;
+        Camera::Action a = c.touch({}, t, false);
+        t += 1;
+        return a;
+    };
+    CHECK(tap(550, 500) == Camera::Action::None);  // right third: next page, no wait for a double tap
+    CHECK_EQ(c.page(), 1);
+    CHECK(near(c.zoom(), c.fitPageZoom()));
+    CHECK(tap(50, 500) == Camera::Action::None);
+    CHECK_EQ(c.page(), 0);
+    CHECK(tap(50, 500) == Camera::Action::None);  // nothing before the first page
+    CHECK_EQ(c.page(), 0);
+    CHECK(tap(300, 500) == Camera::Action::Menu);
+    CHECK_EQ(c.page(), 0);
+    // A swipe to the left at fit turns forward.
+    c.touch({{1, 500, 500}}, t, false);
+    c.touch({{1, 400, 505}}, t + 0.05, false);
+    c.touch({{1, 300, 510}}, t + 0.1, false);
+    c.touch({}, t + 0.12, false);
+    CHECK_EQ(c.page(), 1);
+    CHECK(!c.animating());
+    c.goToPage(2);
+    c.turn(+1);  // last page: stays
+    CHECK_EQ(c.page(), 2);
+}
+
+TEST_CASE("continuous e-paper reading opens the menu with a centre tap") {
+    Layout l = threePages();
+    Camera c;
+    c.setLayout(&l);
+    c.resize(600, 800);
+    c.tapMenu = true;
+    c.touch({{1, 300, 400}}, 1, false);
+    CHECK(c.touch({}, 1.1, false) == Camera::Action::Menu);
+    c.touch({{1, 50, 400}}, 2, false);
+    CHECK(c.touch({}, 2.1, false) == Camera::Action::None);
+}
+
+TEST_CASE("paged camera reads a zoomed page in steps of one screen") {
+    Layout l = threePages();
+    Camera c;
+    c.setLayout(&l);
+    c.setPaged(true);
+    c.resize(600, 800);
+    c.zoomAround(c.fitPageZoom() * 2 / c.zoom(), 0, 0);  // twice the fit, from the top left corner
+    const Rect p0 = l.page(0);
+    CHECK(near(c.x(), p0.x));
+    CHECK(near(c.y(), p0.y));
+    const double viewW = 600 / c.zoom();
+    c.turn(+1);  // right
+    CHECK(c.x() > p0.x + viewW * 0.5);
+    CHECK(near(c.y(), p0.y));
+    for (int i = 0; i < 10 && c.y() < p0.y + 1; ++i) c.turn(+1);  // across, then the next row from the left
+    CHECK(near(c.x(), p0.x));
+    CHECK(c.y() > p0.y);
+    for (int i = 0; i < 20 && c.page() == 0; ++i) c.turn(+1);
+    CHECK_EQ(c.page(), 1);  // same zoom, top left of the next page
+    CHECK(near(c.x(), l.page(1).x) || l.page(1).w <= 600 / c.zoom());
+    c.turn(-1);
+    CHECK_EQ(c.page(), 0);  // back to the bottom right of the previous page
+    CHECK(near(c.x() + 600 / c.zoom(), p0.right()));
+    CHECK(near(c.y() + 800 / c.zoom(), p0.bottom()));
+    // Pinch cannot go below the whole page.
+    c.zoomAround(0.01, 300, 400);
+    CHECK(near(c.zoom(), c.fitPageZoom()));
+}
+
+TEST_CASE("paged reading prepares a next page of another size at its own fit") {
+    // A wide first page (a cover spread), then portrait pages: the second page opens at another zoom.
+    const std::string path =
+        writeTemp("lpr_canvas_sizes.pdf", lpr::test::makePdf(4, "Sizes", 612, 792, "0 g 72 72 300 20 re f", 1224));
+    Fixture f;
+    lpr_canvas_display d;
+    lpr_canvas_display_init(&d);
+    d.epaper = 1;
+    lpr_canvas_set_display(f.canvas, &d);
+    lpr_canvas_set_paged(f.canvas, 1);
+    lpr_canvas_resize(f.canvas, 600, 800);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    int64_t t = 1'000'000'000;
+    for (int i = 0; i < 400; ++i) {
+        waitIdle(f.canvas);
+        t += 16'666'667;
+        if (!(lpr_canvas_draw(f.canvas, t) & LPR_DRAW_AGAIN)) break;
+    }
+    lpr_canvas_turn(f.canvas, 1);
+    t += 16'666'667;
+    const unsigned r = lpr_canvas_draw(f.canvas, t);
+    CHECK(r & LPR_DRAW_PRESENT);  // ready before the turn
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("e-paper presents final frames only, previews while fingers move") {
+    const std::string path =
+        writeTemp("lpr_canvas_epaper.pdf", lpr::test::makePdf(6, "Paper", 612, 792, "0 g 72 72 300 20 re f"));
+    Fixture f;
+    lpr_canvas_display d;
+    lpr_canvas_display_init(&d);
+    d.epaper = 1;
+    d.full_refresh_every = 3;
+    d.text_darkness = 2;
+    lpr_canvas_set_display(f.canvas, &d);
+    lpr_canvas_set_paged(f.canvas, 1);
+    lpr_canvas_resize(f.canvas, 600, 800);
+    int64_t t = 1'000'000'000;
+    CHECK(!(lpr_canvas_draw(f.canvas, t) & LPR_DRAW_PRESENT));  // no document yet: nothing to show
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    // Nothing reaches the screen until the page is sharp; then one full refresh (a new document).
+    unsigned r = lpr_canvas_draw(f.canvas, t);
+    CHECK(!(r & LPR_DRAW_PRESENT));
+    CHECK(r & LPR_DRAW_AGAIN);
+    std::vector<lpr_update> shown;
+    auto run = [&](int frames) {
+        for (int i = 0; i < frames; ++i) {
+            waitIdle(f.canvas);
+            t += 16'666'667;
+            r = lpr_canvas_draw(f.canvas, t);
+            if (r & LPR_DRAW_PRESENT) shown.push_back(lpr_canvas_draw_update(r));
+            if (!(r & LPR_DRAW_AGAIN)) break;
+        }
+    };
+    run(100);
+    CHECK_EQ(shown.size(), size_t(1));
+    CHECK(shown[0] == LPR_UPDATE_FULL);
+    CHECK(near(f.rec->gamma, 1 + 2 * 0.45, 1e-5));
+    CHECK(!(r & LPR_DRAW_AGAIN));  // at rest: no more frames
+    // The next page is ready before the tap: the turn shows in the very next frame.
+    run(200);
+    {
+        const int32_t one = 1;
+        float xy[2] = {580, 400};
+        lpr_canvas_touch(f.canvas, 1, &one, xy, t, 0);
+        lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t + 50'000'000, 0);
+        t += 16'666'667;
+        r = lpr_canvas_draw(f.canvas, t);
+        CHECK(r & LPR_DRAW_PRESENT);
+        lpr_canvas_turn(f.canvas, -1);
+        run(200);
+        lpr_canvas_refresh(f.canvas, 1);  // starts the count of quality updates again
+        run(200);
+        f.events.clear();
+    }
+    // Taps turn pages: each shows once, at quality, and every third is a full refresh.
+    shown.clear();
+    const int32_t id = 1;
+    for (int k = 0; k < 3; ++k) {
+        float xy[2] = {580, 400};
+        lpr_canvas_touch(f.canvas, 1, &id, xy, t, 0);
+        lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t + 50'000'000, 0);
+        run(100);
+    }
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 3);
+    CHECK_EQ(shown.size(), size_t(3));
+    CHECK(shown[0] == LPR_UPDATE_QUALITY);
+    CHECK(shown[1] == LPR_UPDATE_QUALITY);
+    CHECK(shown[2] == LPR_UPDATE_FULL);
+    int pageEvents = 0;
+    for (auto& [e, v] : f.events) pageEvents += e == LPR_EVENT_PAGE;
+    CHECK_EQ(pageEvents, 3);
+    // A pinch: fast previews, at most one per 40 ms, then one final frame after the fingers lift.
+    shown.clear();
+    const int32_t ids[2] = {1, 2};
+    float spread = 100;
+    for (int i = 0; i < 30; ++i) {
+        float xy[4] = {300 - spread, 400, 300 + spread, 400};
+        lpr_canvas_touch(f.canvas, 2, ids, xy, t, 0);
+        spread += 5;
+        t += 16'666'667;
+        r = lpr_canvas_draw(f.canvas, t);
+        if (r & LPR_DRAW_PRESENT) shown.push_back(lpr_canvas_draw_update(r));
+    }
+    const size_t previews = shown.size();
+    CHECK(previews >= 6);
+    CHECK(previews <= 14);  // 30 frames of 16.7 ms = 500 ms
+    for (lpr_update u : shown) CHECK(u == LPR_UPDATE_FAST);
+    lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
+    run(400);
+    CHECK_EQ(shown.size(), previews + 1);
+    CHECK(shown.back() == LPR_UPDATE_QUALITY || shown.back() == LPR_UPDATE_FULL);
+    // A centre tap asks for the menu; closing it asks for a full refresh of the same view.
+    f.events.clear();
+    float centre[2] = {300, 400};
+    lpr_canvas_touch(f.canvas, 1, &id, centre, t, 0);
+    lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t + 50'000'000, 0);
+    CHECK_EQ(f.events.size(), size_t(1));
+    CHECK_EQ(f.events[0].first, int(LPR_EVENT_MENU));
+    shown.clear();
+    lpr_canvas_refresh(f.canvas, 1);
+    run(10);
+    CHECK_EQ(shown.size(), size_t(1));
+    CHECK(shown[0] == LPR_UPDATE_FULL);
+    // Without a panel interface a full refresh is a flash: one black frame, then the page 200 ms later.
+    d.full_refresh_flash = 1;
+    lpr_canvas_set_display(f.canvas, &d);
+    run(100);  // the display change itself presents again
+    shown.clear();
+    lpr_canvas_refresh(f.canvas, 1);
+    t += 16'666'667;
+    r = lpr_canvas_draw(f.canvas, t);
+    CHECK(r & LPR_DRAW_PRESENT);
+    CHECK(lpr_canvas_draw_update(r) == LPR_UPDATE_FULL);
+    CHECK_EQ(f.rec->clear, 0xFF000000u);
+    CHECK_EQ(f.rec->draws, 0);
+    const int64_t flashed = t;
+    int64_t pageAt = 0;
+    for (int i = 0; i < 60 && !pageAt; ++i) {
+        t += 16'666'667;
+        r = lpr_canvas_draw(f.canvas, t);
+        if (r & LPR_DRAW_PRESENT) pageAt = t;
+    }
+    CHECK(pageAt - flashed >= 200'000'000);
+    CHECK(lpr_canvas_draw_update(r) == LPR_UPDATE_QUALITY);
+    CHECK(f.rec->draws > 0);
+    CHECK(f.rec->clear != 0xFF000000u);
     std::filesystem::remove(path);
 }

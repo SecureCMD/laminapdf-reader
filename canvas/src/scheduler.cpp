@@ -59,6 +59,13 @@ void Scheduler::submit(const std::vector<TileKey>& wanted) {
         queueHead_ = 0;
         for (const TileKey& k : wanted)
             if (!inFlight_.count(k) && !done_.count(k)) queue_.push_back(k);
+        // Finished tiles that are no longer wanted would wait for upload ahead of the ones the screen needs
+        // (and push useful tiles out of the GPU cache): drop them.
+        std::unordered_set<TileKey, TileKeyHash> keep(wanted.begin(), wanted.end());
+        auto stale = std::stable_partition(completed_.begin(), completed_.end(),
+                                           [&](const RenderedTile& t) { return keep.count(t.key) != 0; });
+        for (auto it = stale; it != completed_.end(); ++it) done_.erase(it->key);
+        completed_.erase(stale, completed_.end());
     }
     cv_.notify_all();
 }

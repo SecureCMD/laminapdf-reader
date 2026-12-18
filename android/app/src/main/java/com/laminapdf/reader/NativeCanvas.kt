@@ -7,28 +7,57 @@
 
 package com.laminapdf.reader
 
-/** The shared canvas (C++). Created and destroyed on the main thread; frames come from [CanvasView]. */
+/**
+ * The shared canvas (C++). Created and destroyed on the main thread; frames come from the render thread of
+ * [CanvasView]. Events arrive on the main thread, inside the calls that cause them.
+ */
 class NativeCanvas(density: Float) {
     private var handle: Long = nativeCreate(density)
 
     /** Set by the view: asks it for a frame. Called on the main thread. */
     var onFrameRequested: (() -> Unit)? = null
 
+    /** A centre tap on a paged screen: show or hide the reading menu. */
+    var onMenu: (() -> Unit)? = null
+
+    /** The page read changed (0-based), by input or a command. */
+    var onPage: ((Int) -> Unit)? = null
+
     fun open(fd: Int): Int = nativeOpenFd(handle, fd)
     val pageCount: Int get() = nativePageCount(handle)
 
-    // GL thread.
+    // Render thread.
     fun gpuAttach(contextLost: Boolean): Int = nativeGpuAttach(handle, contextLost)
+    fun gpuDetach(contextLost: Boolean) = nativeGpuDetach(handle, contextLost)
     fun resize(width: Int, height: Int) = nativeResize(handle, width, height)
-    fun draw(frameTimeNs: Long): Boolean = nativeDraw(handle, frameTimeNs)
+
+    /** Returns [DRAW_AGAIN] and [DRAW_PRESENT] bits; the update kind with [updateOf]. */
+    fun draw(frameTimeNs: Long): Int = nativeDraw(handle, frameTimeNs)
 
     // Main thread.
     fun touch(count: Int, ids: IntArray, xy: FloatArray, timeNs: Long, cancelled: Boolean) =
         nativeTouch(handle, count, ids, xy, timeNs, cancelled)
 
+    fun setPaged(paged: Boolean) = nativeSetPaged(handle, paged)
+    fun setTapTurns(on: Boolean) = nativeSetTapTurns(handle, on)
+    fun turn(delta: Int) = nativeTurn(handle, delta)
+    fun goToPage(page: Int) = nativeGoToPage(handle, page)
+    val currentPage: Int get() = nativeCurrentPage(handle)
+    fun fit() = nativeFit(handle)
+    fun zoomBy(factor: Float) = nativeZoomBy(handle, factor)
+    fun setDisplay(
+        epaper: Boolean,
+        fullRefreshEvery: Int,
+        flash: Boolean,
+        textDarkness: Float,
+        saturation: Float,
+        previewMs: Int = 0,
+    ) = nativeSetDisplay(handle, epaper, fullRefreshEvery, flash, textDarkness, saturation, previewMs)
+    fun refresh(full: Boolean) = nativeRefresh(handle, full)
+
     fun stats(out: FloatArray) = nativeStats(handle, out)
 
-    /** After the GL thread has stopped. */
+    /** After the render thread has stopped. */
     fun release() {
         if (handle != 0L) nativeDestroy(handle)
         handle = 0L
@@ -39,20 +68,53 @@ class NativeCanvas(density: Float) {
         onFrameRequested?.invoke()
     }
 
+    @Suppress("unused") // called from native code
+    private fun onEvent(kind: Int, value: Int) {
+        when (kind) {
+            EVENT_MENU -> onMenu?.invoke()
+            EVENT_PAGE -> onPage?.invoke(value)
+        }
+    }
+
     private external fun nativeCreate(density: Float): Long
     private external fun nativeDestroy(handle: Long)
     private external fun nativeOpenFd(handle: Long, fd: Int): Int
     private external fun nativePageCount(handle: Long): Int
     private external fun nativeGpuAttach(handle: Long, contextLost: Boolean): Int
+    private external fun nativeGpuDetach(handle: Long, contextLost: Boolean)
     private external fun nativeResize(handle: Long, width: Int, height: Int)
-    private external fun nativeDraw(handle: Long, frameTimeNs: Long): Boolean
+    private external fun nativeDraw(handle: Long, frameTimeNs: Long): Int
     private external fun nativeTouch(handle: Long, count: Int, ids: IntArray, xy: FloatArray, timeNs: Long, cancelled: Boolean)
+    private external fun nativeSetPaged(handle: Long, paged: Boolean)
+    private external fun nativeSetTapTurns(handle: Long, on: Boolean)
+    private external fun nativeTurn(handle: Long, delta: Int)
+    private external fun nativeGoToPage(handle: Long, page: Int)
+    private external fun nativeCurrentPage(handle: Long): Int
+    private external fun nativeFit(handle: Long)
+    private external fun nativeZoomBy(handle: Long, factor: Float)
+    private external fun nativeSetDisplay(handle: Long, epaper: Boolean, fullEvery: Int, flash: Boolean, darkness: Float, saturation: Float, previewMs: Int)
+    private external fun nativeRefresh(handle: Long, full: Boolean)
     private external fun nativeStats(handle: Long, out: FloatArray)
 
     companion object {
         const val STATUS_OK = 0
         const val STATUS_PASSWORD = 4
-        const val STATS_SIZE = 16
+        const val STATS_SIZE = 19
+
+        const val DRAW_AGAIN = 1
+        const val DRAW_PRESENT = 2
+        const val UPDATE_NORMAL = 0
+        const val UPDATE_FAST = 1
+        const val UPDATE_QUALITY = 2
+        const val UPDATE_FULL = 3
+
+        fun updateOf(drawResult: Int): Int = (drawResult shr 2) and 3
+
+        private const val EVENT_MENU = 1
+        private const val EVENT_PAGE = 2
+
+        /** Loads the native library (done by the first use of this class). */
+        fun ensureLoaded() = Unit
 
         init {
             System.loadLibrary("lpr_jni")

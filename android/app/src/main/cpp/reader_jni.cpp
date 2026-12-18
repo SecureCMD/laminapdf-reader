@@ -6,7 +6,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // JNI for com.laminapdf.reader.NativeCanvas. The canvas asks for frames from any thread; those requests go
-// through a pipe watched by the main thread's looper, so only the main thread calls back into Java.
+// through a pipe watched by the main thread's looper, so only the main thread calls back into Java. Events
+// come on the UI thread, inside the calls that cause them.
 #include <android/looper.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -22,6 +23,7 @@ struct Bridge {
     JavaVM* vm = nullptr;
     jobject listener = nullptr;  // global reference to the NativeCanvas
     jmethodID requestFrame = nullptr;
+    jmethodID onEvent = nullptr;
     ALooper* looper = nullptr;
     int pipe[2] = {-1, -1};
     std::atomic<bool> pending{false};
@@ -48,6 +50,13 @@ int onPipe(int fd, int, void* user) {
     return 1;  // keep watching
 }
 
+void event(void* user, lpr_canvas_event e, int value) {
+    auto* b = static_cast<Bridge*>(user);
+    JNIEnv* env = nullptr;
+    if (b->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && b->listener)
+        env->CallVoidMethod(b->listener, b->onEvent, jint(e), jint(value));
+}
+
 Bridge* bridge(jlong handle) {
     return reinterpret_cast<Bridge*>(handle);
 }
@@ -61,6 +70,7 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
     env->GetJavaVM(&b->vm);
     b->listener = env->NewGlobalRef(self);
     b->requestFrame = env->GetMethodID(env->GetObjectClass(self), "requestFrame", "()V");
+    b->onEvent = env->GetMethodID(env->GetObjectClass(self), "onEvent", "(II)V");
     if (pipe2(b->pipe, O_NONBLOCK | O_CLOEXEC) != 0) b->pipe[0] = b->pipe[1] = -1;
     b->looper = ALooper_forThread();
     if (b->looper && b->pipe[0] >= 0) {
@@ -73,6 +83,8 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
     o.density = density;
     o.wake = wake;
     o.wake_user = b;
+    o.event = event;
+    o.event_user = b;
     lpr_canvas_create(b->core, &o, &b->canvas);
     return reinterpret_cast<jlong>(b);
 }
@@ -107,12 +119,66 @@ JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeGpuAttach(JN
     return lpr_canvas_gpu_attach(b->canvas);
 }
 
+// With the context current, or after it was lost.
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeGpuDetach(JNIEnv*, jobject, jlong h,
+                                                                              jboolean lost) {
+    lpr_canvas_gpu_detach(bridge(h)->canvas, lost ? 1 : 0);
+}
+
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeResize(JNIEnv*, jobject, jlong h, jint w, jint hh) {
     lpr_canvas_resize(bridge(h)->canvas, w, hh);
 }
 
-JNIEXPORT jboolean JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeDraw(JNIEnv*, jobject, jlong h, jlong timeNs) {
-    return lpr_canvas_draw(bridge(h)->canvas, timeNs) != 0;
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeDraw(JNIEnv*, jobject, jlong h, jlong timeNs) {
+    return jint(lpr_canvas_draw(bridge(h)->canvas, timeNs));
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetPaged(JNIEnv*, jobject, jlong h, jboolean on) {
+    lpr_canvas_set_paged(bridge(h)->canvas, on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetTapTurns(JNIEnv*, jobject, jlong h,
+                                                                                jboolean on) {
+    lpr_canvas_set_tap_turns(bridge(h)->canvas, on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeTurn(JNIEnv*, jobject, jlong h, jint delta) {
+    lpr_canvas_turn(bridge(h)->canvas, delta);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeGoToPage(JNIEnv*, jobject, jlong h, jint page) {
+    lpr_canvas_go_to_page(bridge(h)->canvas, page);
+}
+
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCurrentPage(JNIEnv*, jobject, jlong h) {
+    return lpr_canvas_current_page(bridge(h)->canvas);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeZoomBy(JNIEnv*, jobject, jlong h, jfloat f) {
+    lpr_canvas_zoom_by(bridge(h)->canvas, f);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeFit(JNIEnv*, jobject, jlong h) {
+    lpr_canvas_fit(bridge(h)->canvas);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetDisplay(JNIEnv*, jobject, jlong h,
+                                                                               jboolean epaper, jint fullEvery,
+                                                                               jboolean flash, jfloat darkness,
+                                                                               jfloat saturation, jint previewMs) {
+    lpr_canvas_display d;
+    lpr_canvas_display_init(&d);
+    d.epaper = epaper ? 1 : 0;
+    d.full_refresh_every = fullEvery;
+    d.full_refresh_flash = flash ? 1 : 0;
+    d.text_darkness = darkness;
+    d.saturation = saturation;
+    d.preview_interval_ms = previewMs;
+    lpr_canvas_set_display(bridge(h)->canvas, &d);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeRefresh(JNIEnv*, jobject, jlong h, jboolean full) {
+    lpr_canvas_refresh(bridge(h)->canvas, full ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeTouch(JNIEnv* env, jobject, jlong h, jint count,
@@ -147,7 +213,10 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeStats(JNIEnv
                         float(s.pages_loaded),
                         s.zoom,
                         float(s.first_visible_page),
-                        float(s.level)};
+                        float(s.level),
+                        float(s.presents),
+                        float(s.full_refreshes),
+                        s.settle_ms_last};
     const jsize n = jsize(sizeof v / sizeof v[0]);
     if (env->GetArrayLength(out) >= n) env->SetFloatArrayRegion(out, 0, n, v);
 }

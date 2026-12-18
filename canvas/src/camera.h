@@ -7,6 +7,9 @@
 
 // The viewport over the layout and the gestures that move it: pan, pinch zoom around the fingers, and
 // fling with exponential decay. Screen units are device pixels; zoom is device pixels per point.
+//
+// Two ways to read. Continuous: the pages scroll as one strip. Paged: one page fills the screen; taps on
+// the left and right thirds and swipes turn pages, and a zoomed page is read in steps of one screen.
 #pragma once
 
 #include <cstdint>
@@ -35,14 +38,36 @@ public:
     double doubleTapTime = 0.30;   // s between the two taps
     double doubleTapSlop = 40.0;   // px between the two taps
     double doubleTapZoom = 2.5;    // of the fit-width zoom
-    double zoomDuration = 0.22;    // s of the double-tap zoom animation
+    double zoomDuration = 0.22;    // s of the double-tap zoom animation; 0 = instant
+    bool flingEnabled = true;      // off on e-paper: every update shows final content
+    bool tapTurns = true;          // paged: taps on the side zones turn pages (off: keys only)
+    bool tapMenu = false;          // continuous: a tap in the centre asks for the menu (no double tap then)
+    double pagedTapMaxTime = 0.5;  // s from down to up for a tap that turns a page
+    double tapZone = 0.30;         // width of the previous / next zones, of the screen
+    double swipeMin = 0.12;        // of the screen width: a shorter drag at fit is not a swipe
+    double stepOverlap = 0.05;     // of the screen kept in view when reading a zoomed page step by step
+
+    enum class Action { None, Menu };
 
     void setLayout(const Layout* layout) { layout_ = layout; }
     void resize(int w, int h);
     void fitWidth();  // zoom to the layout's width, at the top
 
-    // Input. Every call gives the pointers that are down after the event; time in seconds.
-    void touch(const std::vector<Pointer>& pointers, double t, bool cancelled);
+    // Reading mode. Switching keeps the page at the top of the screen.
+    void setPaged(bool paged);
+    bool paged() const { return paged_; }
+    // The page read: in paged mode the page on screen, otherwise the first page at the top of the screen.
+    int page() const;
+    // Next (+1) or previous (-1) screen in reading order: a step across a zoomed page, else the next page.
+    void turn(int delta);
+    void goToPage(int page);
+    void fitPage();  // paged mode: the whole page on screen
+    double fitPageZoom() const;
+
+    // Input. Every call gives the pointers that are down after the event; time in seconds. Returns what the
+    // shell should do (the centre of a paged screen opens the reading menu).
+    Action touch(const std::vector<Pointer>& pointers, double t, bool cancelled);
+    bool touching() const { return lastCount_ > 0; }
     // Advances animations to time t (seconds). Returns true while one is running.
     bool advance(double t);
     bool animating() const { return flinging_ || zooming_; }
@@ -56,6 +81,7 @@ public:
     int viewHeight() const { return vh_; }
     Rect visible() const { return {x_, y_, vw_ / zoom_, vh_ / zoom_}; }
     double fitWidthZoom() const;
+    double minZoom() const;
     // Velocity of the scroll in document points per second (for prefetch); 0 at rest.
     double velocityY() const { return flinging_ ? -vy_ / zoom_ : 0; }
 
@@ -69,10 +95,14 @@ private:
         double t, x, y;
     };
     void clamp();
+    Rect bounds() const;  // where the view may go: the whole layout, or the page in paged mode
+    Action release(double t);
     void resetGestureReference(const std::vector<Pointer>& p);
     static void centroid(const std::vector<Pointer>& p, double* cx, double* cy, double* spread);
 
     const Layout* layout_ = nullptr;
+    bool paged_ = false;
+    int page_ = 0;  // paged mode
     int vw_ = 1, vh_ = 1;
     double x_ = 0, y_ = 0, zoom_ = 1;
 
