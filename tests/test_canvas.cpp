@@ -389,6 +389,25 @@ TEST_CASE("canvas scrolls with a fling and keeps within the cache budget") {
     std::filesystem::remove(path);
 }
 
+TEST_CASE("the area around the pages takes the theme's colour") {
+    const std::string path =
+        writeTemp("lpr_canvas_theme.pdf", lpr::test::makePdf(3, "Theme", 612, 792, "0 g 72 72 200 200 re f"));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    CHECK_EQ(f.rec->clear, 0xFFE7EAEFu);  // the light default
+    lpr_canvas_display d;
+    lpr_canvas_display_init(&d);
+    d.background = 0x0C0F14;  // alpha is implied
+    lpr_canvas_set_display(f.canvas, &d);
+    t += 16'666'667;
+    CHECK((lpr_canvas_draw(f.canvas, t) & LPR_DRAW_PRESENT) != 0);  // drawn again at once
+    CHECK_EQ(f.rec->clear, 0xFF0C0F14u);
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("memory pressure frees what the screen does not show, and the screen comes back") {
     const std::string path =
         writeTemp("lpr_canvas_trim.pdf", lpr::test::makePdf(60, "Trim", 612, 792, "0 g 72 72 200 200 re f"));

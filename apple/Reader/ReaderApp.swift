@@ -33,9 +33,22 @@ struct ReaderApp: App {
     }
 }
 
+/// Design tokens, light and dark.
 enum Palette {
-    static let accent = Color(red: 0x1D / 255, green: 0x5B / 255, blue: 0xD6 / 255)
-    static let accentWeak = Color(red: 0xE6 / 255, green: 0xEE / 255, blue: 0xFC / 255)
+    static let accent = dynamic(0x1D5BD6, 0x77A5FF)
+    static let accentWeak = dynamic(0xE6EEFC, 0x1B2A45)
+    /// Around the pages; the canvas takes the same values.
+    static let canvasLight: UInt32 = 0xE7EAEF
+    static let canvasDark: UInt32 = 0x0C0F14
+
+    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? rgb(dark) : rgb(light) })
+    }
+
+    static func rgb(_ v: UInt32) -> UIColor {
+        UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
+                blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+    }
 }
 
 struct RootView: View {
@@ -166,15 +179,20 @@ final class ReaderModel: ObservableObject {
 
     func forget(_ recent: Recent) {
         recents.removeAll { $0.id == recent.id }
+        Thumbnails.shared.forget(recent.id)
         save()
     }
 
     private func remember(_ url: URL, pages: Int) {
         guard let bookmark = try? url.bookmarkData() else { return }
         let name = url.deletingPathExtension().lastPathComponent
+        // The same document keeps its entry (and its picture), moved to the front.
+        let previous = recents.first { $0.name == name && $0.pages == pages }
         recents.removeAll { $0.name == name && $0.pages == pages }
-        recents.insert(Recent(name: name, bookmark: bookmark, pages: pages, opened: Date()), at: 0)
-        if recents.count > 60 { recents.removeLast(recents.count - 60) }
+        let recent = Recent(id: previous?.id ?? UUID(), name: name, bookmark: bookmark, pages: pages, opened: Date())
+        recents.insert(recent, at: 0)
+        if previous == nil { Thumbnails.shared.make(recent.id, url: url) }
+        while recents.count > 60 { Thumbnails.shared.forget(recents.removeLast().id) }
         save()
     }
 

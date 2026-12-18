@@ -63,6 +63,21 @@ lpr_status lpr_summarize_file(lpr_core* core, const char* path, const char* pass
 lpr_status lpr_summarize_memory(lpr_core* core, const void* data, size_t length, const char* password,
                                 lpr_document_summary* out);
 
+/* ---- thumbnails ------------------------------------------------------------------------------------ */
+
+/* A picture of a document's first page for the library: width pixels wide, as tall as the page's shape asks.
+   Pixels are premultiplied, 4 bytes each, rows of width * 4 bytes: B, G, R, A on Apple platforms and Windows,
+   R, G, B, A elsewhere (the engine's native order). Opaque, over white. */
+typedef struct lpr_thumbnail lpr_thumbnail;
+
+lpr_status lpr_thumbnail_file(lpr_core* core, const char* path, const char* password, int width, lpr_thumbnail** out);
+/* The descriptor stays the caller's and is only read during the call. */
+lpr_status lpr_thumbnail_fd(lpr_core* core, int fd, const char* password, int width, lpr_thumbnail** out);
+void lpr_thumbnail_close(lpr_thumbnail* thumbnail);
+int lpr_thumbnail_width(const lpr_thumbnail* thumbnail);
+int lpr_thumbnail_height(const lpr_thumbnail* thumbnail);
+const void* lpr_thumbnail_pixels(const lpr_thumbnail* thumbnail);
+
 #ifdef __cplusplus
 }
 #endif
