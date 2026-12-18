@@ -66,6 +66,14 @@ final class NativeCanvas: @unchecked Sendable {
     func goTo(page: Int, y: Float) { lpr_canvas_go_to(handle, Int32(page), y) }
     func fit() { lpr_canvas_fit(handle) }
 
+    /// The colour around the pages (0xRRGGBB).
+    func setBackground(_ rgb: UInt32) {
+        var d = lpr_canvas_display()
+        lpr_canvas_display_init(&d)
+        d.background = rgb
+        lpr_canvas_set_display(handle, &d)
+    }
+
     func touch(ids: [Int32], xy: [Float], timeNs: Int64, cancelled: Bool) {
         ids.withUnsafeBufferPointer { i in
             xy.withUnsafeBufferPointer { p in

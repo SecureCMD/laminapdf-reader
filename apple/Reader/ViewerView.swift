@@ -14,6 +14,7 @@ struct ViewerView: View {
     @EnvironmentObject private var model: ReaderModel
     @ObservedObject var doc: OpenDocument
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var scheme
     @State private var sidebar = false
     @State private var section = -1
     private let poll = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
@@ -50,6 +51,8 @@ struct ViewerView: View {
                 }
             }
         }
+        .onAppear { doc.canvas.setBackground(scheme == .dark ? Palette.canvasDark : Palette.canvasLight) }
+        .onChange(of: scheme) { s in doc.canvas.setBackground(s == .dark ? Palette.canvasDark : Palette.canvasLight) }
         .onReceive(poll) { _ in
             guard sidebar, let outline = doc.outline else { return }
             let s = doc.canvas.currentSection(outline)
