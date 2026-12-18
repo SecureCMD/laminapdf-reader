@@ -23,6 +23,9 @@ class ReaderSettings(context: Context) {
     var textDarkness by intPref("text_darkness", 1)
     var paged by boolPref("paged", true)
     var showPageNumber by boolPref("show_page_number", true)
+    var spreads by intPref("spreads", SPREADS_NONE)
+    var horizontal by boolPref("horizontal", false)
+    var rightToLeft by boolPref("right_to_left", false)
 
     /** E-paper mode in effect: detected, or forced either way. */
     val epaper: Boolean
@@ -57,5 +60,8 @@ class ReaderSettings(context: Context) {
         const val TURN_BOTH = 0
         const val TURN_TAPS = 1
         const val TURN_KEYS = 2
+        const val SPREADS_NONE = 0
+        const val SPREADS_PAIRS = 1
+        const val SPREADS_COVER = 2
     }
 }
