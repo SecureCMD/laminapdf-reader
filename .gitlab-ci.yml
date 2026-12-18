@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MPL-2.0
+# Copyright SECURE CODE METADYNAMICS SL
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Linux checks, build and tests on every push; the platform apps build in the GitHub workflow.
+stages: [test]
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive
+
+default:
+  image: ubuntu:24.04
+  interruptible: true
+  tags: [docker]
+  before_script:
+    - |
+      if command -v apt-get >/dev/null && [ "$(id -u)" = 0 ]; then
+        apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+          build-essential clang clang-format-18 cmake ninja-build git python3 >/dev/null
+      fi
+
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+
+checks:
+  stage: test
+  script:
+    - tools/check-headers.sh
+    - files=$(git ls-files -- '*.c' '*.cpp' '*.h' '*.hpp' | grep -v '^external/' || true)
+    - '[ -z "$files" ] || clang-format-18 --dry-run --Werror $files'
+
+linux-gcc:
+  stage: test
+  script:
+    - cmake --preset release -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+    - cmake --build --preset release --parallel
+    - ctest --preset release
+
+linux-clang-asan:
+  stage: test
+  script:
+    - cmake --preset asan -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+    - cmake --build --preset asan --parallel
+    - ctest --preset asan
