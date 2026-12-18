@@ -11,11 +11,18 @@
 
 #include "core_internal.h"
 
+#include <algorithm>
 #include <cstring>
 #include <new>
+#include <vector>
 
 struct lpr_core {
     lp_context* engine = nullptr;
+};
+
+struct lpr_thumbnail {
+    int width = 0, height = 0;
+    std::vector<unsigned char> pixels;
 };
 
 namespace {
@@ -48,6 +55,39 @@ lpr_status summarize(lp_document* doc, lpr_document_summary* out) {
     }
     lp_document_close(doc);
     return fromEngine(s);
+}
+
+// Renders the first page and closes the document.
+lpr_status thumbnail(lp_document* doc, int width, lpr_thumbnail** out) {
+    lp_page* page = nullptr;
+    lp_load_options lo;
+    lp_load_options_init(&lo);
+    lo.text = 0;  // only the picture
+    lp_status s = lp_page_load(doc, 0, &lo, &page);
+    lp_page_box box;
+    lp_page_box_init(&box);
+    if (s == LP_OK) s = lp_page_get_box(page, &box);
+    auto* t = s == LP_OK ? new (std::nothrow) lpr_thumbnail : nullptr;
+    if (s == LP_OK && !t) s = LP_ERR_MEMORY;
+    if (s == LP_OK) {
+        t->width = width;
+        t->height = std::clamp(lp_fit_height(&box, width), 1, width * 8);
+        t->pixels.assign(size_t(t->width) * size_t(t->height) * 4, 0xFF);
+        lp_render_params rp;
+        lp_render_params_init(&rp);
+        lp_fit_matrix(&box, width, 1, rp.matrix);
+        rp.background = 0xFFFFFFFFu;
+        lp_bitmap bm{t->pixels.data(), t->width, t->height, size_t(t->width) * 4, LP_PIXEL_NATIVE};
+        s = lp_page_render(page, &rp, &bm);
+    }
+    lp_page_close(page);
+    lp_document_close(doc);
+    if (s != LP_OK) {
+        delete t;
+        return fromEngine(s);
+    }
+    *out = t;
+    return LPR_OK;
 }
 
 constexpr size_t kEngineCacheBytes = size_t(64) << 20;  // decoded images kept per document
@@ -116,6 +156,40 @@ lpr_status lpr_summarize_memory(lpr_core* core, const void* data, size_t length,
     lp_status s = lp_document_open_memory(core->engine, data, length, password, nullptr, nullptr, &doc);
     if (s != LP_OK) return fromEngine(s);
     return summarize(doc, out);
+}
+
+lpr_status lpr_thumbnail_file(lpr_core* core, const char* path, const char* password, int width, lpr_thumbnail** out) {
+    if (out) *out = nullptr;
+    if (!core || !path || !out || width < 1 || width > 4096) return LPR_ERR_ARGUMENT;
+    lp_document* doc = nullptr;
+    lp_status s = lp_document_open_file(core->engine, path, password, &doc);
+    if (s != LP_OK) return fromEngine(s);
+    return thumbnail(doc, width, out);
+}
+
+lpr_status lpr_thumbnail_fd(lpr_core* core, int fd, const char* password, int width, lpr_thumbnail** out) {
+    if (out) *out = nullptr;
+    if (!core || fd < 0 || !out || width < 1 || width > 4096) return LPR_ERR_ARGUMENT;
+    lp_document* doc = nullptr;
+    lp_status s = lp_document_open_fd(core->engine, fd, password, &doc);
+    if (s != LP_OK) return fromEngine(s);
+    return thumbnail(doc, width, out);
+}
+
+void lpr_thumbnail_close(lpr_thumbnail* t) {
+    delete t;
+}
+
+int lpr_thumbnail_width(const lpr_thumbnail* t) {
+    return t ? t->width : 0;
+}
+
+int lpr_thumbnail_height(const lpr_thumbnail* t) {
+    return t ? t->height : 0;
+}
+
+const void* lpr_thumbnail_pixels(const lpr_thumbnail* t) {
+    return t ? t->pixels.data() : nullptr;
 }
 
 }  // extern "C"
