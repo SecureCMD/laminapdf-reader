@@ -20,10 +20,12 @@ struct ViewerView: View {
     @State private var layers = false
     @State private var hasLayers = false
     @StateObject private var search: SearchModel
+    @StateObject private var comments: CommentsModel
 
     init(doc: OpenDocument) {
         self.doc = doc
         _search = StateObject(wrappedValue: SearchModel(canvas: doc.canvas))
+        _comments = StateObject(wrappedValue: CommentsModel(canvas: doc.canvas))
     }
     @AppStorage("spreads") private var spreads = PageLayout.Spreads.single.rawValue
     @AppStorage("across") private var across = false
@@ -50,6 +52,11 @@ struct ViewerView: View {
                         .frame(width: 320)
                         .transition(.move(edge: .leading))
                     Divider()
+                } else if docked && comments.open {
+                    CommentsList(model: comments)
+                        .frame(width: 320)
+                        .transition(.move(edge: .leading))
+                    Divider()
                 } else if docked && sidebar, let outline = doc.outline {
                     ContentsList(outline: outline, current: section, pick: pick)
                         .frame(width: 320)
@@ -65,6 +72,17 @@ struct ViewerView: View {
                         .padding(.bottom, 24)
                         .allowsHitTesting(false)
                 }
+            }
+        }
+        .sheet(item: $comments.tapped, onDismiss: { comments.closeTapped() }) { c in
+            CommentDetail(comment: c) { comments.closeTapped() }
+        }
+        .sheet(isPresented: Binding(get: { !docked && comments.open }, set: { if !$0 { comments.open = false } })) {
+            NavigationStack {
+                CommentsList(model: comments)
+                    .navigationTitle("Comments")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { comments.open = false } }
             }
         }
         .sheet(isPresented: Binding(get: { !docked && sidebar }, set: { if !$0 { sidebar = false } })) {
@@ -100,6 +118,20 @@ struct ViewerView: View {
                 }
             }
             hasLayers = !doc.canvas.layerRows().isEmpty
+            doc.canvas.onComment = { [weak comments] in comments?.tappedOnPage() }
+            // Debug: `-comments` opens the comment list.
+            if args.contains("-comments") { comments.open = true }
+            // Debug: `-comment <n>` goes to comment n and opens it.
+            if let i = args.firstIndex(of: "-comment"), i + 1 < args.count, let n = Int(args[i + 1]) {
+                let canvas = doc.canvas
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    canvas.loadComments()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        canvas.showComment(n)
+                        comments.tapped = canvas.comment(n)
+                    }
+                }
+            }
             // Debug: `-layers` opens the layer panel.
             if hasLayers && args.contains("-layers") { layers = true }
             doc.canvas.setLayout(layout)
@@ -129,6 +161,7 @@ struct ViewerView: View {
             if doc.outline != nil {
                 Button {
                     if let outline = doc.outline { section = doc.canvas.currentSection(outline) }
+                    comments.open = false
                     withAnimation(.easeOut(duration: 0.2)) { sidebar.toggle() }
                 } label: { Text("Contents") }
             }
@@ -138,6 +171,11 @@ struct ViewerView: View {
                 Text("\(doc.pageCount) pages").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            Button {
+                sidebar = false
+                withAnimation(.easeOut(duration: 0.2)) { comments.open.toggle() }
+            } label: { Image(systemName: comments.open ? "text.bubble.fill" : "text.bubble") }
+                .accessibilityLabel("Comments")
             if hasLayers {
                 Button { layers = true } label: { Image(systemName: "square.3.layers.3d") }
                     .accessibilityLabel("Layers")

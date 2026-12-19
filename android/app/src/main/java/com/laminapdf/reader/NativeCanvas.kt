@@ -31,6 +31,9 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     /** A link to a web address or e-mail was tapped: take it with [takeLink]. */
     var onLink: (() -> Unit)? = null
 
+    /** A comment on a page was tapped (UI thread): read it with `comment(TAPPED_COMMENT)`. */
+    var onComment: (() -> Unit)? = null
+
     /** The text selection appeared, changed or went (UI thread): read it with [selection]. */
     var onSelection: (() -> Unit)? = null
 
@@ -80,6 +83,31 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     fun selectedText(): String? = synchronized(life) {
         if (handle == 0L) null else nativeSelectionText(handle)?.let { String(it, Charsets.UTF_8) }
     }
+
+    /** Starts collecting the document's comments (once per document); they come while it runs. */
+    fun loadComments() = synchronized(life) { if (handle != 0L) nativeCommentsLoad(handle) }
+
+    fun commentsState(): CommentsState = synchronized(life) {
+        val v = IntArray(4)
+        if (handle != 0L) nativeCommentsState(handle, v)
+        CommentsState(v[0] != 0, v[1] != 0, v[2], v[3])
+    }
+
+    /** A comment of the list, or [TAPPED_COMMENT]: the last one tapped on a page. */
+    fun comment(index: Int): Comment? = synchronized(life) {
+        if (handle == 0L) return null
+        val v = IntArray(4)
+        val bytes = nativeComment(handle, index, v) ?: return null
+        val f = String(bytes, Charsets.UTF_8).split('\u0000')
+        val replies = (0 until v[1]).map { i ->
+            Comment.Reply(f.getOrElse(6 + 3 * i) { "" }, f.getOrElse(7 + 3 * i) { "" }, f.getOrElse(8 + 3 * i) { "" })
+        }
+        Comment(index, v[0], f[0], f[1], f[2], f[3], f[4], f[5], if (v[2] != 0) v[3] else null, replies)
+    }
+
+    fun showComment(index: Int) = synchronized(life) { if (handle != 0L) nativeCommentShow(handle, index) }
+
+    fun unmarkComment() = synchronized(life) { if (handle != 0L) nativeCommentUnmark(handle) }
 
     /** The document's layer panel; empty when it has no layers. */
     fun layerRows(): List<LayerRow> = synchronized(life) {
@@ -207,6 +235,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
             EVENT_PAGE -> onPage?.invoke(value)
             EVENT_LINK -> onLink?.invoke()
             EVENT_SELECTION -> onSelection?.invoke()
+            EVENT_COMMENT -> onComment?.invoke()
         }
     }
 
@@ -236,6 +265,11 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private external fun nativeGoTo(handle: Long, page: Int, y: Float)
     private external fun nativeOutline(handle: Long): Long
     private external fun nativeTakeLink(handle: Long): ByteArray?
+    private external fun nativeCommentsLoad(handle: Long)
+    private external fun nativeCommentsState(handle: Long, out: IntArray)
+    private external fun nativeComment(handle: Long, index: Int, ints: IntArray): ByteArray?
+    private external fun nativeCommentShow(handle: Long, index: Int)
+    private external fun nativeCommentUnmark(handle: Long)
     private external fun nativeLayerRows(handle: Long): Int
     private external fun nativeLayerRow(handle: Long, row: Int, out: IntArray): ByteArray?
     private external fun nativeSetLayer(handle: Long, layer: Int, visible: Boolean)
@@ -270,6 +304,8 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         private const val EVENT_PAGE = 2
         private const val EVENT_LINK = 3
         private const val EVENT_SELECTION = 4
+        private const val EVENT_COMMENT = 5
+        const val TAPPED_COMMENT = -1
 
         @JvmStatic private external fun nativeOutlineClose(outline: Long)
         @JvmStatic private external fun nativeOutlineStrings(outline: Long, labels: Boolean): Array<ByteArray>
@@ -325,3 +361,21 @@ data class Selection(val active: Boolean, val page: Int, val dragging: Boolean, 
 
 /** A row of the layer panel: a layer, or a label when [layer] is -1. */
 data class LayerRow(val row: Int, val layer: Int, val depth: Int, val visible: Boolean, val locked: Boolean, val name: String)
+
+data class CommentsState(val active: Boolean, val done: Boolean, val count: Int, val pagesScanned: Int)
+
+/** A note or markup annotation with the replies made to it; [color] is 0xRRGGBB. */
+data class Comment(
+    val index: Int,
+    val page: Int,
+    val type: String,
+    val author: String,
+    val subject: String,
+    val date: String,
+    val state: String,
+    val text: String,
+    val color: Int?,
+    val replies: List<Reply>,
+) {
+    data class Reply(val author: String, val date: String, val text: String)
+}

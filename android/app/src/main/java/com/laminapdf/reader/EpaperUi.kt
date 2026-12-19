@@ -97,6 +97,7 @@ fun EpaperMenu(
     onContents: (() -> Unit)? = null,
     onSearch: (() -> Unit)? = null,
     onLayers: (() -> Unit)? = null,
+    onComments: (() -> Unit)? = null,
 ) {
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Row(
@@ -117,14 +118,22 @@ fun EpaperMenu(
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Paper).ruleAbove().safeDrawingPadding()) {
             PageSlider(page, count, onGoToPage)
-            Row(Modifier.fillMaxWidth().height(Target), horizontalArrangement = Arrangement.SpaceEvenly) {
-                if (onContents != null) MenuButton(stringResource(R.string.contents), onContents, Modifier.weight(1f))
-                if (onSearch != null) MenuButton(stringResource(R.string.search), onSearch, Modifier.weight(1f))
-                if (onLayers != null) MenuButton(stringResource(R.string.layers), onLayers, Modifier.weight(1f))
-                MenuButton(stringResource(R.string.fit), onFit, Modifier.weight(1f))
-                MenuButton(stringResource(R.string.darkness, darkness), onDarkness, Modifier.weight(1f))
-                MenuButton(stringResource(R.string.refresh), onRefresh, Modifier.weight(1f))
-                MenuButton(stringResource(R.string.settings), onSettings, Modifier.weight(1f))
+            val buttons = buildList {
+                if (onContents != null) add(stringResource(R.string.contents) to onContents)
+                if (onSearch != null) add(stringResource(R.string.search) to onSearch)
+                if (onComments != null) add(stringResource(R.string.comments) to onComments)
+                if (onLayers != null) add(stringResource(R.string.layers) to onLayers)
+                add(stringResource(R.string.fit) to onFit)
+                add(stringResource(R.string.darkness, darkness) to onDarkness)
+                add(stringResource(R.string.refresh) to onRefresh)
+                add(stringResource(R.string.settings) to onSettings)
+            }
+            // More than six do not fit one row with readable labels: the document's tools go on a row above.
+            val rows = if (buttons.size > 6) listOf(buttons.dropLast(4), buttons.takeLast(4)) else listOf(buttons)
+            for (row in rows) {
+                Row(Modifier.fillMaxWidth().height(Target), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    for ((label, action) in row) MenuButton(label, action, Modifier.weight(1f))
+                }
             }
         }
     }

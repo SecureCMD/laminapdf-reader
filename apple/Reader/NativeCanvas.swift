@@ -37,12 +37,19 @@ final class NativeCanvas: @unchecked Sendable {
         set { callbacks.selection = newValue }
     }
 
+    /// A comment on a page was tapped (main thread): read it with `comment(NativeCanvas.tappedComment)`.
+    var onComment: () -> Void {
+        get { callbacks.comment }
+        set { callbacks.comment = newValue }
+    }
+
     /// Lives as long as the canvas; the C callbacks reach it through an unretained pointer.
     private final class Callbacks {
         var wake: () -> Void = {}
         var page: (Int) -> Void = { _ in }
         var link: () -> Void = {}
         var selection: () -> Void = {}
+        var comment: () -> Void = {}
     }
 
     init?(density: Float, cacheBytes: Int64) {
@@ -62,6 +69,7 @@ final class NativeCanvas: @unchecked Sendable {
             if event == LPR_EVENT_PAGE { callbacks.page(Int(value)) }
             if event == LPR_EVENT_LINK { callbacks.link() }
             if event == LPR_EVENT_SELECTION { callbacks.selection() }
+            if event == LPR_EVENT_COMMENT { callbacks.comment() }
         }
         options.event_user = user
         var canvas: OpaquePointer?
@@ -154,6 +162,68 @@ final class NativeCanvas: @unchecked Sendable {
 
     func setLayer(_ layer: Int, visible: Bool) { lpr_canvas_set_layer_visible(handle, Int32(layer), visible ? 1 : 0) }
     func resetLayers() { lpr_canvas_reset_layers(handle) }
+
+    // MARK: comments
+
+    static let tappedComment = -1
+
+    struct CommentsState: Equatable {
+        var active = false, done = false
+        var count = 0, pagesScanned = 0
+    }
+
+    struct Comment: Identifiable, Hashable {
+        struct Reply: Hashable {
+            let author, date, text: String
+        }
+        let id: Int
+        let page: Int
+        let type, author, subject, date, state, text: String
+        let color: UInt32?  // 0xRRGGBB
+        let replies: [Reply]
+    }
+
+    func loadComments() { lpr_canvas_comments_load(handle) }
+
+    func commentsState() -> CommentsState {
+        var s = lpr_comments_state()
+        lpr_comments_state_init(&s)
+        lpr_canvas_comments_state(handle, &s)
+        return CommentsState(active: s.active != 0, done: s.done != 0, count: Int(s.count),
+                             pagesScanned: Int(s.pages_scanned))
+    }
+
+    private static func string<T>(_ field: T) -> String {
+        withUnsafeBytes(of: field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+
+    private func commentText(_ index: Int, reply: Int) -> String {
+        let need = lpr_canvas_comment_text(handle, Int32(index), Int32(reply), nil, 0)
+        guard need > 0 else { return "" }
+        var buf = [CChar](repeating: 0, count: need + 1)
+        _ = lpr_canvas_comment_text(handle, Int32(index), Int32(reply), &buf, buf.count)
+        return String(cString: buf)
+    }
+
+    /// A comment of the list, or `tappedComment`: the last one tapped on a page.
+    func comment(_ index: Int) -> Comment? {
+        var c = lpr_comment()
+        lpr_comment_init(&c)
+        guard lpr_canvas_comment(handle, Int32(index), &c) != 0 else { return nil }
+        let replies: [Comment.Reply] = (0..<Int(c.replies)).compactMap { i in
+            var r = lpr_comment_reply()
+            lpr_comment_reply_init(&r)
+            guard lpr_canvas_comment_reply(handle, Int32(index), Int32(i), &r) != 0 else { return nil }
+            return .init(author: Self.string(r.author), date: Self.string(r.date), text: commentText(index, reply: i))
+        }
+        return Comment(id: index, page: Int(c.page), type: Self.string(c.type), author: Self.string(c.author),
+                       subject: Self.string(c.subject), date: Self.string(c.date), state: Self.string(c.state),
+                       text: commentText(index, reply: -1), color: c.has_color != 0 ? c.color : nil,
+                       replies: replies)
+    }
+
+    func showComment(_ index: Int) { lpr_canvas_comment_show(handle, Int32(index)) }
+    func unmarkComment() { lpr_canvas_comment_unmark(handle) }
 
     // MARK: search
 
