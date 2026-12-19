@@ -24,10 +24,11 @@ default:
           build-essential clang clang-format-18 cmake ninja-build git python3 >/dev/null
       fi
     - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    # A fresh engine checkout each time (a few MB): one left by an earlier job may point elsewhere.
+    - rm -rf .git/modules/external external/laminapdf
     - git submodule set-url external/laminapdf
       "${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_NAMESPACE}/laminapdf.git"
-    - git submodule sync --recursive
-    - git submodule update --init --recursive
+    - git submodule update --init
     - git checkout -- .gitmodules
 
 workflow:
