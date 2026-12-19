@@ -86,7 +86,7 @@ final class RenderLoop: NSObject {
 }
 
 /// The document surface: a CAMetalLayer that forwards every touch to the canvas as it is.
-final class CanvasUIView: UIView {
+final class CanvasUIView: UIView, UIEditMenuInteractionDelegate {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
     private(set) var loop: RenderLoop?
@@ -109,6 +109,7 @@ final class CanvasUIView: UIView {
             .resolvedColor(with: traitCollection).cgColor
         let loop = RenderLoop(canvas: canvas, layer: metalLayer)
         canvas.onWake = { [weak loop] in loop?.wake() }
+        canvas.onSelection = { [weak self] in self?.selectionChanged() }
         self.loop = loop
         setNeedsLayout()
     }
@@ -117,6 +118,7 @@ final class CanvasUIView: UIView {
         loop?.stop()
         loop = nil
         canvas?.onWake = {}
+        canvas?.onSelection = {}
         canvas = nil
     }
 
@@ -150,6 +152,64 @@ final class CanvasUIView: UIView {
         ]
     }
 
+    // MARK: selection
+
+    private lazy var editMenu = UIEditMenuInteraction(delegate: self)
+
+    /// A finger held still on text selects the word under it; it keeps extending the selection until it lifts.
+    @objc private func longPressed(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began, let canvas else { return }
+        let p = g.location(in: self), scale = metalLayer.contentsScale
+        if canvas.select(atX: Float(p.x * scale), y: Float(p.y * scale)) {
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+    }
+
+    /// The actions appear once the finger is off the selection, and go while it is being changed.
+    private func selectionChanged() {
+        guard let canvas else { return }
+        let s = canvas.selection()
+        editMenu.dismissMenu()
+        guard s.active, !s.dragging, let r = selectionRect(s) else { return }
+        let config = UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: r.midX, y: r.minY))
+        config.preferredArrowDirection = .down
+        editMenu.presentEditMenu(with: config)
+    }
+
+    /// The selection in points, cut to the view; nil when it is off screen (the menu then waits).
+    private func selectionRect(_ s: NativeCanvas.Selection) -> CGRect? {
+        let scale = metalLayer.contentsScale
+        let r = CGRect(x: s.bounds.minX / scale, y: s.bounds.minY / scale, width: s.bounds.width / scale,
+                       height: s.bounds.height / scale).intersection(bounds)
+        return r.isNull ? nil : r
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration)
+        -> CGRect {
+        guard let canvas else { return .null }
+        return selectionRect(canvas.selection()) ?? .null
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        UIMenu(children: [
+            UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                self?.copy(nil)
+            },
+        ])
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(copy(_:)) { return canvas?.selection().active ?? false }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func copy(_ sender: Any?) {
+        guard let canvas, let text = canvas.selectedText() else { return }
+        UIPasteboard.general.string = text
+        canvas.clearSelection()
+    }
+
     @objc private func keyPressed(_ command: UIKeyCommand) {
         guard let canvas, let input = command.input else { return }
         let line = Self.lineStep * Float(metalLayer.contentsScale)
@@ -181,6 +241,14 @@ final class CanvasUIView: UIView {
     /// pinches. Finger touches never reach these: they go to the canvas as they are.
     private func addPointerGestures() {
         guard gestureRecognizers?.isEmpty ?? true else { return }
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(longPressed(_:)))
+        press.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                   NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        press.cancelsTouchesInView = false
+        press.delaysTouchesBegan = false
+        press.delaysTouchesEnded = false
+        addGestureRecognizer(press)
+        addInteraction(editMenu)
         let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
         scroll.allowedScrollTypesMask = .all
         scroll.allowedTouchTypes = []
@@ -223,12 +291,38 @@ final class CanvasUIView: UIView {
         let w = Int((bounds.width * scale).rounded()), h = Int((bounds.height * scale).rounded())
         guard w > 0, h > 0 else { return }
         metalLayer.drawableSize = CGSize(width: w, height: h)
+        canvas?.viewSize = (w, h)
         loop?.resize(width: w, height: h)
+        if canvas?.selection().active == true {
+            editMenu.dismissMenu()
+            followSelection()
+        }
     }
 
     // MARK: touches
 
+    /// Shows the menu again over the selection once the page has stopped moving (a fling, a layout change).
+    private func followSelection() {
+        followTimer?.invalidate()
+        var last = CGRect.null
+        followTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] timer in
+            guard let self, let canvas = self.canvas, self.down.isEmpty else { return timer.invalidate() }
+            let s = canvas.selection()
+            guard s.active, !s.dragging else { return timer.invalidate() }
+            if s.bounds != last {
+                last = s.bounds
+                return
+            }
+            timer.invalidate()
+            self.selectionChanged()
+        }
+    }
+
+    private var followTimer: Timer?
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        followTimer?.invalidate()
+        editMenu.dismissMenu()
         for t in touches {
             ids[ObjectIdentifier(t)] = nextId
             nextId &+= 1
@@ -242,6 +336,7 @@ final class CanvasUIView: UIView {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         remove(touches)
         send(touches, cancelled: false)
+        if down.isEmpty { followSelection() }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {

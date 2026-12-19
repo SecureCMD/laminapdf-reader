@@ -345,6 +345,34 @@ JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeTakeLi
     return bytes(env, uri.data(), uri.size());
 }
 
+JNIEXPORT jboolean JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSelectAt(JNIEnv*, jobject, jlong h, jfloat x,
+                                                                                 jfloat y) {
+    return lpr_canvas_select_at(bridge(h)->canvas, x, y) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSelectClear(JNIEnv*, jobject, jlong h) {
+    lpr_canvas_select_clear(bridge(h)->canvas);
+}
+
+// active, page, dragging, x0, y0, x1, y1
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSelection(JNIEnv* env, jobject, jlong h,
+                                                                              jfloatArray out) {
+    lpr_selection s;
+    lpr_selection_init(&s);
+    lpr_canvas_selection(bridge(h)->canvas, &s);
+    const jfloat v[7] = {float(s.active), float(s.page), float(s.dragging), s.x0, s.y0, s.x1, s.y1};
+    env->SetFloatArrayRegion(out, 0, 7, v);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSelectionText(JNIEnv* env, jobject, jlong h) {
+    const size_t need = lpr_canvas_selection_text(bridge(h)->canvas, nullptr, 0);
+    if (need == 0) return nullptr;
+    std::string text(need + 1, '\0');
+    lpr_canvas_selection_text(bridge(h)->canvas, text.data(), text.size());
+    text.resize(std::strlen(text.c_str()));
+    return bytes(env, text.data(), text.size());
+}
+
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearch(JNIEnv* env, jobject, jlong h,
                                                                            jbyteArray query, jboolean matchCase,
                                                                            jboolean wholeWords, jboolean accents) {

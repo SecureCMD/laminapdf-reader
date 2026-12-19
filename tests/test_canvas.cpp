@@ -1064,3 +1064,106 @@ TEST_CASE("a tap on a link goes to its page, and a web link asks the shell") {
     CHECK_EQ(f.events.size(), before);
     std::filesystem::remove(path);
 }
+
+namespace {
+
+std::string selectedText(lpr_canvas* canvas) {
+    char buf[256];
+    lpr_canvas_selection_text(canvas, buf, sizeof buf);
+    return buf;
+}
+
+void touchAt(lpr_canvas* canvas, float x, float y, int64_t t) {
+    const int32_t id = 1;
+    const float xy[2] = {x, y};
+    lpr_canvas_touch(canvas, 1, &id, xy, t, 0);
+}
+
+}  // namespace
+
+TEST_CASE("a long press selects a word, dragging extends it, handles move its ends, a tap clears it") {
+    std::vector<lpr::test::FixturePage> pages(3);
+    for (auto& p : pages) p.content = textLine("hello brave new world", 700) + textLine("second line", 674);
+    const std::string path = writeTemp("lpr_canvas_select.pdf", lpr::test::makePdfPages(pages));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);  // page 0 loaded: its text is at hand
+    const double z = 800.0 / (612 + 2 * Layout::kGap);
+    auto sx = [&](double px) { return float((Layout::kGap + px) * z); };
+    auto sy = [&](double py) { return float((Layout::kGap + (792 - py)) * z); };
+    // One line of Helvetica 24 at y 700: the press at x 150 lands on "brave", x 270 on "world".
+    CHECK_EQ(lpr_canvas_select_at(f.canvas, sx(400), sy(400)), 0);  // no text there
+    touchAt(f.canvas, sx(150), sy(706), t);
+    CHECK_EQ(lpr_canvas_select_at(f.canvas, sx(150), sy(706)), 1);
+    CHECK_EQ(f.events.back().first, int(LPR_EVENT_SELECTION));
+    CHECK_EQ(selectedText(f.canvas), std::string("brave"));
+    lpr_selection s;
+    lpr_selection_init(&s);
+    lpr_canvas_selection(f.canvas, &s);
+    CHECK_EQ(s.active, 1);
+    CHECK_EQ(s.page, 0);
+    CHECK_EQ(s.dragging, 1);
+    // The finger still down extends the selection, and the page does not move.
+    lpr_canvas_stats st;
+    lpr_canvas_stats_init(&st);
+    t += 16'666'667;
+    touchAt(f.canvas, sx(270), sy(706), t);
+    CHECK(selectedText(f.canvas).rfind("brave new w", 0) == 0);
+    t += 16'666'667;
+    lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
+    lpr_canvas_selection(f.canvas, &s);
+    CHECK_EQ(s.active, 1);
+    CHECK_EQ(s.dragging, 0);
+    CHECK(s.x0 > sx(100) && s.x0 < sx(150));  // starts at "brave", left of the press
+    // The start handle, below the start of the selection, drags the start back into "hello".
+    t += 500'000'000;
+    touchAt(f.canvas, s.x0, s.y1 + 8, t);
+    lpr_canvas_selection(f.canvas, &s);
+    CHECK_EQ(s.dragging, 1);
+    t += 16'666'667;
+    touchAt(f.canvas, sx(100), sy(706), t);
+    t += 16'666'667;
+    lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
+    CHECK(selectedText(f.canvas).find("lo brave new w") != std::string::npos);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 0);
+    // The end handle, held by its knob below the line and moved along it, stays on that line.
+    lpr_canvas_selection(f.canvas, &s);
+    const float knobY = s.y1 + 8;
+    t += 500'000'000;
+    touchAt(f.canvas, s.x1, knobY, t);
+    t += 16'666'667;
+    touchAt(f.canvas, sx(500), knobY, t);  // past the end of the line
+    t += 16'666'667;
+    lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
+    {
+        const std::string text = selectedText(f.canvas);
+        CHECK(text.size() >= 5 && text.compare(text.size() - 5, 5, "world") == 0);
+        CHECK(text.find("second") == std::string::npos);
+    }
+    // A tap away from the handles clears it, and does nothing else.
+    t += 500'000'000;
+    tap(f.canvas, 400, 300, t);
+    lpr_canvas_selection(f.canvas, &s);
+    CHECK_EQ(s.active, 0);
+    CHECK_EQ(f.events.back().first, int(LPR_EVENT_SELECTION));
+    CHECK_EQ(f.events.back().second, 0);
+    CHECK_EQ(selectedText(f.canvas), std::string());
+    // Selected with no finger down, it is not being dragged; it is drawn over its page and goes with the
+    // document.
+    CHECK_EQ(lpr_canvas_select_at(f.canvas, sx(150), sy(706)), 1);
+    lpr_canvas_selection(f.canvas, &s);
+    CHECK_EQ(s.dragging, 0);
+    CHECK_EQ(selectedText(f.canvas), std::string("brave"));
+    f.rec->blends = 0;
+    lpr_canvas_refresh(f.canvas, 0);
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);
+    CHECK(f.rec->blends >= 1);
+    CHECK_EQ(f.rec->lastBlend, 0x471D5BD6u);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_selection(f.canvas, &s);
+    CHECK_EQ(s.active, 0);
+    std::filesystem::remove(path);
+}

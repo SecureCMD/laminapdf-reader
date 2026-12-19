@@ -30,6 +30,19 @@ inline void pageFraction(const lp_page_box& b, double x, double y, double* u, do
     }
 }
 
+// The inverse of pageFraction: a fraction of the displayed page back to page units.
+inline void pagePoint(const lp_page_box& b, double u, double v, double* x, double* y) {
+    const double x0 = std::min(b.x0, b.x1), x1 = std::max(b.x0, b.x1);
+    const double y0 = std::min(b.y0, b.y1), y1 = std::max(b.y0, b.y1);
+    const double w = x1 - x0, h = y1 - y0;
+    switch (b.rotate) {
+        case 90: *y = y0 + u * h, *x = x0 + v * w; break;
+        case 180: *x = x1 - u * w, *y = y0 + v * h; break;
+        case 270: *y = y1 - u * h, *x = x1 - v * w; break;
+        default: *x = x0 + u * w, *y = y1 - v * h; break;
+    }
+}
+
 // The bounding box of a quad as fractions of the displayed page.
 inline Rect quadFraction(const lp_page_box& b, const lp_quad& q) {
     const double xs[4] = {q.x0, q.x1, q.x2, q.x3}, ys[4] = {q.y0, q.y1, q.y2, q.y3};

@@ -88,6 +88,15 @@ struct ViewerView: View {
                 search.query = args[i + 1]
                 search.run()
             }
+            // Debug: `-select <x> <y>` (fractions of the view) selects the word there once the page is drawn.
+            if let i = args.firstIndex(of: "-select"), i + 2 < args.count, let fx = Float(args[i + 1]),
+               let fy = Float(args[i + 2]) {
+                let canvas = doc.canvas
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    let (w, h) = canvas.viewSize
+                    canvas.select(atX: fx * Float(w), y: fy * Float(h))
+                }
+            }
             doc.canvas.setLayout(layout)
             doc.canvas.setBackground(scheme == .dark ? Palette.canvasDark : Palette.canvasLight)
         }
