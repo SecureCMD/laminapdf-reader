@@ -175,6 +175,9 @@ struct lpr_canvas {
     Rect markedArea;
     Selection selection;          // inputMutex
     lp_layers* layers = nullptr;  // docMutex; null when the document has none
+    // docMutex: the reader changed a layer. Until then pages are drawn as the document says without passing
+    // the layers, which lets the view keep its tiles on disk (a layer selection cannot be part of the key).
+    bool layersChanged = false;
     std::mutex linkMutex;
     std::string pendingUri;
 };
@@ -211,6 +214,7 @@ void closeDocument(lpr_canvas* c) {
     c->pageStore->setDocument(nullptr, {});
     if (c->layers) lp_layers_close(c->layers);
     c->layers = nullptr;
+    c->layersChanged = false;
     if (c->doc) lp_document_close(c->doc);
     c->doc = nullptr;
     c->pages.clear();
@@ -1100,7 +1104,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         lp_render_params rp;
         lp_render_params_init(&rp);
         rp.background = 0xFFFFFFFFu;
-        rp.layers = c->layers;
+        rp.layers = c->layersChanged ? c->layers : nullptr;
         lp_view_set_render(c->view, &rp);
         c->viewRenderDirty = false;
         // Every tile goes: the ones on the GPU are shown under the new ones until those are complete (the
@@ -1701,6 +1705,7 @@ void lpr_canvas_set_layer_visible(lpr_canvas* c, int layer, int visible) {
         std::lock_guard<std::mutex> lock(c->docMutex);
         if (!c->layers || layer < 0 || layer >= lp_layers_count(c->layers)) return;
         if (lp_layers_set_visible(c->layers, layer, visible ? 1 : 0) != LP_OK) return;
+        c->layersChanged = true;
         c->viewRenderDirty = true;  // the view draws again; the old tiles show meanwhile
         c->refreshWanted = true;
     }
@@ -1712,6 +1717,7 @@ void lpr_canvas_reset_layers(lpr_canvas* c) {
     {
         std::lock_guard<std::mutex> lock(c->docMutex);
         if (!c->layers || lp_layers_apply_config(c->layers, -1) != LP_OK) return;
+        c->layersChanged = false;   // as the document says again
         c->viewRenderDirty = true;  // the view draws again; the old tiles show meanwhile
         c->refreshWanted = true;
     }

@@ -41,6 +41,21 @@ const char* lpr_engine_version_string(void);
 typedef struct lpr_core lpr_core;
 
 lpr_status lpr_core_create(lpr_core** out);
+
+typedef struct lpr_core_options {
+    uint32_t size;
+    const char* cache_dir; /* folder (UTF-8) where page images are kept between runs, so that documents open
+                              again at once; created if missing. A folder the system may clear and does not
+                              back up. NULL: none                                                           */
+    uint64_t cache_limit;  /* bytes it may use; 0 = 1 GB                                                    */
+} lpr_core_options;
+
+void lpr_core_options_init(lpr_core_options* options);
+lpr_status lpr_core_create_with(const lpr_core_options* options, lpr_core** out);
+/* Empties the cache folder (no-op without one). */
+void lpr_core_clear_cache(lpr_core* core);
+/* Bytes the cache folder holds; 0 without one. */
+uint64_t lpr_core_cache_usage(lpr_core* core);
 void lpr_core_destroy(lpr_core* core);
 
 /* ---- document summary ------------------------------------------------------------------------------ */

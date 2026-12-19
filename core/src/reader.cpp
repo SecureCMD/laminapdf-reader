@@ -113,13 +113,27 @@ const char* lpr_engine_version_string(void) {
 }
 
 lpr_status lpr_core_create(lpr_core** out) {
-    if (!out) return LPR_ERR_ARGUMENT;
+    return lpr_core_create_with(nullptr, out);
+}
+
+void lpr_core_options_init(lpr_core_options* options) {
+    if (!options) return;
+    std::memset(options, 0, sizeof *options);
+    options->size = sizeof *options;
+}
+
+lpr_status lpr_core_create_with(const lpr_core_options* options, lpr_core** out) {
+    if (!out || (options && options->size < sizeof(lpr_core_options))) return LPR_ERR_ARGUMENT;
     *out = nullptr;
     auto* core = new (std::nothrow) lpr_core;
     if (!core) return LPR_ERR_MEMORY;
     lp_context_options o;
     lp_context_options_init(&o);
     o.cache_budget = kEngineCacheBytes;  // decoded images per document; without a budget they stay until trimmed
+    if (options && options->cache_dir && *options->cache_dir) {
+        o.disk_cache_dir = options->cache_dir;
+        o.disk_cache_limit = options->cache_limit;
+    }
     lp_status s = lp_context_create(&o, &core->engine);
     if (s != LP_OK) {
         delete core;
@@ -127,6 +141,14 @@ lpr_status lpr_core_create(lpr_core** out) {
     }
     *out = core;
     return LPR_OK;
+}
+
+void lpr_core_clear_cache(lpr_core* core) {
+    if (core) lp_context_clear_disk_cache(core->engine);
+}
+
+uint64_t lpr_core_cache_usage(lpr_core* core) {
+    return core ? lp_context_disk_cache_usage(core->engine) : 0;
 }
 
 void lpr_core_destroy(lpr_core* core) {

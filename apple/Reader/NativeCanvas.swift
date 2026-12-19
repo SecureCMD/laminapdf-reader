@@ -52,9 +52,19 @@ final class NativeCanvas: @unchecked Sendable {
         var comment: () -> Void = {}
     }
 
-    init?(density: Float, cacheBytes: Int64) {
+    /// cacheDir: where page images are kept between runs (a folder the system may clear).
+    init?(density: Float, cacheBytes: Int64, cacheDir: String? = nil) {
         var core: OpaquePointer?
-        guard lpr_core_create(&core) == LPR_OK, let core else { return nil }
+        var coreOptions = lpr_core_options()
+        lpr_core_options_init(&coreOptions)
+        coreOptions.cache_limit = 512 << 20
+        let created = cacheDir.map { dir in
+            dir.withCString { path -> lpr_status in
+                coreOptions.cache_dir = path
+                return lpr_core_create_with(&coreOptions, &core)
+            }
+        } ?? lpr_core_create_with(&coreOptions, &core)
+        guard created == LPR_OK, let core else { return nil }
         self.core = core
         var options = lpr_canvas_options()
         lpr_canvas_options_init(&options)

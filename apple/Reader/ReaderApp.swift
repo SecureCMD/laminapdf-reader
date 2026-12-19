@@ -185,7 +185,9 @@ final class ReaderModel: ObservableObject {
 
     func open(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
-        guard let canvas = NativeCanvas(density: Self.density, cacheBytes: Self.tileCacheBytes) else {
+        let pages = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("pages", isDirectory: true).path
+        guard let canvas = NativeCanvas(density: Self.density, cacheBytes: Self.tileCacheBytes, cacheDir: pages) else {
             if scoped { url.stopAccessingSecurityScopedResource() }
             return
         }
