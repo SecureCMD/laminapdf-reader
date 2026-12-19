@@ -70,7 +70,7 @@ Bridge* bridge(jlong handle) {
 extern "C" {
 
 JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIEnv* env, jobject self, jfloat density,
-                                                                            jlong cacheBytes) {
+                                                                            jlong cacheBytes, jstring cacheDir) {
     auto* b = new Bridge;
     env->GetJavaVM(&b->vm);
     b->listener = env->NewGlobalRef(self);
@@ -82,7 +82,14 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
         ALooper_acquire(b->looper);
         ALooper_addFd(b->looper, b->pipe[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, onPipe, b);
     }
-    lpr_core_create(&b->core);
+    // Page images kept between runs, in the app's cache folder (the system may clear it).
+    const char* dir = cacheDir ? env->GetStringUTFChars(cacheDir, nullptr) : nullptr;
+    lpr_core_options co;
+    lpr_core_options_init(&co);
+    co.cache_dir = dir;
+    co.cache_limit = uint64_t(512) << 20;
+    lpr_core_create_with(&co, &b->core);
+    if (dir) env->ReleaseStringUTFChars(cacheDir, dir);
     lpr_canvas_options o;
     lpr_canvas_options_init(&o);
     o.density = density;

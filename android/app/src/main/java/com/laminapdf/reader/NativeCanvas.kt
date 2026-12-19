@@ -13,9 +13,9 @@ import android.graphics.RectF
  * The shared canvas (C++). Created and destroyed on the main thread; frames come from the render thread of
  * [CanvasView]. Events arrive on the main thread, inside the calls that cause them.
  */
-/** cacheBytes: GPU memory for tiles (0 = the canvas default). */
-class NativeCanvas(density: Float, cacheBytes: Long = 0) {
-    private var handle: Long = nativeCreate(density, cacheBytes)
+/** cacheBytes: GPU memory for tiles (0 = the canvas default); cacheDir: where page images are kept between runs. */
+class NativeCanvas(density: Float, cacheBytes: Long = 0, cacheDir: String? = null) {
+    private var handle: Long = nativeCreate(density, cacheBytes, cacheDir)
     private val life = Any()
     private val trimmer = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -248,7 +248,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         }
     }
 
-    private external fun nativeCreate(density: Float, cacheBytes: Long): Long
+    private external fun nativeCreate(density: Float, cacheBytes: Long, cacheDir: String?): Long
     private external fun nativeDestroy(handle: Long)
     private external fun nativeOpenFd(handle: Long, fd: Int): Int
     private external fun nativePageCount(handle: Long): Int

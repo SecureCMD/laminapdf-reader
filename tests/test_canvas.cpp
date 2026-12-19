@@ -95,8 +95,11 @@ struct Fixture {
     lpr_canvas* canvas = nullptr;
     Recorder* rec = nullptr;
     std::vector<std::pair<int, int>> events;  // kind, value
-    explicit Fixture(int64_t cacheBytes = 0) {
-        lpr_core_create(&core);
+    explicit Fixture(int64_t cacheBytes = 0, const char* cacheDir = nullptr) {
+        lpr_core_options co;
+        lpr_core_options_init(&co);
+        co.cache_dir = cacheDir;
+        lpr_core_create_with(&co, &core);
         lpr_canvas_options o;
         lpr_canvas_options_init(&o);
         o.threads = 2;
@@ -673,6 +676,32 @@ TEST_CASE("the reading point and the fingerprint bring a document back where it 
     lpr_canvas_set_paged(f.canvas, 1);  // paged: the whole page
     CHECK_EQ(lpr_canvas_reading_point(f.canvas, &y), 7);
     CHECK_EQ(y, 0.0f);
+}
+
+TEST_CASE("a cache folder keeps page images between runs") {
+    const std::string path =
+        writeTemp("lpr_canvas_disk.pdf", lpr::test::makePdf(6, "Disk", 612, 792, "0 g 72 72 200 200 re f"));
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "lpr_canvas_disk_cache";
+    std::filesystem::remove_all(dir);
+    {
+        Fixture f(0, dir.string().c_str());
+        CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+        lpr_canvas_resize(f.canvas, 800, 1000);
+        int64_t t = 1'000'000'000;
+        f.settle(t);
+        CHECK(lpr_core_cache_usage(f.core) > 0);  // previews and the screen's tiles
+    }
+    {
+        Fixture g(0, dir.string().c_str());
+        CHECK(lpr_core_cache_usage(g.core) > 0);  // still there for the next run
+        lpr_core_clear_cache(g.core);
+        CHECK_EQ(lpr_core_cache_usage(g.core), uint64_t(0));
+    }
+    Fixture none;
+    CHECK_EQ(lpr_core_cache_usage(none.core), uint64_t(0));
+    lpr_core_clear_cache(none.core);
+    std::filesystem::remove_all(dir);
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("wheel scrolling and pointer zoom") {

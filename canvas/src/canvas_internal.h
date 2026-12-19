@@ -16,7 +16,8 @@
 namespace lpr::canvas {
 
 void attachBackend(lpr_canvas* canvas, std::unique_ptr<Backend> backend);
-// Blocks until the scheduler has nothing queued or rendering, or its workers wait for uploads (tests only).
+// Blocks until the view has nothing queued (beyond what is held back) or rendering, and no page is being
+// loaded (tests only).
 void waitIdle(lpr_canvas* canvas);
 
 }  // namespace lpr::canvas

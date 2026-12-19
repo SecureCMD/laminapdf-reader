@@ -162,7 +162,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
     val context = LocalContext.current
     val activity = context as? MainActivity
     val density = context.resources.displayMetrics.density
-    val canvas = remember { NativeCanvas(density, tileCacheBytes(context)) }
+    val canvas = remember { NativeCanvas(density, tileCacheBytes(context), java.io.File(context.cacheDir, "pages").path) }
     var status by remember { mutableStateOf<Int?>(null) }
     var overlay by remember { mutableStateOf(BuildConfig.DEBUG && !settings.epaper) }
     var view by remember { mutableStateOf<CanvasView?>(null) }
