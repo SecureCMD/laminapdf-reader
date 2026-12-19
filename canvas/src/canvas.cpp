@@ -103,6 +103,7 @@ struct Selection {
     size_t lastCount = 0;  // pointers down at the previous touch
     double tapX = 0, tapY = 0, tapT = 0;
     bool tapMoved = false;
+    double grabDx = 0, grabDy = 0;  // from the end of the line a handle was taken by to the finger
 };
 
 struct lpr_canvas {
@@ -730,8 +731,9 @@ bool selectionTouch(lpr_canvas* c, const std::vector<Pointer>& p, double t, bool
             *changed = true;
             return true;
         }
+        // The finger holds a handle by its knob, below the line: the end is looked for where the line was.
         double px, py;
-        screenToPage(c, s.page, p[0].x, p[0].y, &px, &py);
+        screenToPage(c, s.page, p[0].x - s.grabDx, p[0].y - s.grabDy, &px, &py);
         const int hit = lp_text_hit(s.text, px, py, 1e9);  // the nearest character, wherever the finger is
         if (hit < 0) return true;
         const int first = s.first, last = s.last;
@@ -759,6 +761,14 @@ bool selectionTouch(lpr_canvas* c, const std::vector<Pointer>& p, double t, bool
             const double ds = std::hypot(p[0].x - sx, p[0].y - sy), de = std::hypot(p[0].x - ex, p[0].y - ey);
             if (std::min(ds, de) <= reach) {
                 s.drag = ds <= de ? Selection::Drag::Start : Selection::Drag::End;
+                // The middle of the line at that end, from the knob's place.
+                const Camera& cam = c->camera;
+                const Rect& pr = c->layout.page(s.page);
+                const Rect line = onPage(pr, s.drag == Selection::Drag::Start ? s.rects.front() : s.rects.back());
+                const double lx = s.drag == Selection::Drag::Start ? sx : ex;
+                const double ly = (line.y + line.h / 2 - cam.y()) * cam.zoom();
+                s.grabDx = p[0].x - lx;
+                s.grabDy = p[0].y - ly;
                 *changed = true;
                 return true;
             }
@@ -1442,6 +1452,7 @@ int lpr_canvas_select_at(lpr_canvas* c, float x, float y) {
         int first = hit;
         int len = lp_text_word(text, hit, &first);
         if (len <= 0) first = hit, len = 1;
+        const bool fingerDown = c->camera.touching();
         clearSelection(c);
         Selection& s = c->selection;
         s.active = true;
@@ -1449,8 +1460,10 @@ int lpr_canvas_select_at(lpr_canvas* c, float x, float y) {
         s.text = text;
         s.first = s.wordFirst = first;
         s.last = s.wordLast = first + len - 1;
-        s.drag = Selection::Drag::Extend;
-        s.lastCount = 1;
+        // With the finger still down it extends the selection; selected without one, the next touch is new.
+        s.drag = fingerDown ? Selection::Drag::Extend : Selection::Drag::None;
+        s.grabDx = s.grabDy = 0;
+        s.lastCount = fingerDown ? 1 : 0;
         selectionRects(c);
         c->camera.touch({}, 0, true);  // the finger now extends the selection: no pan, no fling
         c->refreshWanted = true;

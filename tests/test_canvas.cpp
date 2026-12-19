@@ -1083,7 +1083,7 @@ void touchAt(lpr_canvas* canvas, float x, float y, int64_t t) {
 
 TEST_CASE("a long press selects a word, dragging extends it, handles move its ends, a tap clears it") {
     std::vector<lpr::test::FixturePage> pages(3);
-    for (auto& p : pages) p.content = textLine("hello brave new world", 700);
+    for (auto& p : pages) p.content = textLine("hello brave new world", 700) + textLine("second line", 674);
     const std::string path = writeTemp("lpr_canvas_select.pdf", lpr::test::makePdfPages(pages));
     Fixture f;
     CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
@@ -1128,6 +1128,20 @@ TEST_CASE("a long press selects a word, dragging extends it, handles move its en
     lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
     CHECK(selectedText(f.canvas).find("lo brave new w") != std::string::npos);
     CHECK_EQ(lpr_canvas_current_page(f.canvas), 0);
+    // The end handle, held by its knob below the line and moved along it, stays on that line.
+    lpr_canvas_selection(f.canvas, &s);
+    const float knobY = s.y1 + 8;
+    t += 500'000'000;
+    touchAt(f.canvas, s.x1, knobY, t);
+    t += 16'666'667;
+    touchAt(f.canvas, sx(500), knobY, t);  // past the end of the line
+    t += 16'666'667;
+    lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
+    {
+        const std::string text = selectedText(f.canvas);
+        CHECK(text.size() >= 5 && text.compare(text.size() - 5, 5, "world") == 0);
+        CHECK(text.find("second") == std::string::npos);
+    }
     // A tap away from the handles clears it, and does nothing else.
     t += 500'000'000;
     tap(f.canvas, 400, 300, t);
@@ -1136,9 +1150,12 @@ TEST_CASE("a long press selects a word, dragging extends it, handles move its en
     CHECK_EQ(f.events.back().first, int(LPR_EVENT_SELECTION));
     CHECK_EQ(f.events.back().second, 0);
     CHECK_EQ(selectedText(f.canvas), std::string());
-    // A selection is drawn over its page, and goes with the document.
+    // Selected with no finger down, it is not being dragged; it is drawn over its page and goes with the
+    // document.
     CHECK_EQ(lpr_canvas_select_at(f.canvas, sx(150), sy(706)), 1);
-    lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t, 0);
+    lpr_canvas_selection(f.canvas, &s);
+    CHECK_EQ(s.dragging, 0);
+    CHECK_EQ(selectedText(f.canvas), std::string("brave"));
     f.rec->blends = 0;
     lpr_canvas_refresh(f.canvas, 0);
     t += 16'666'667;
