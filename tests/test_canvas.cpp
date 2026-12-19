@@ -65,7 +65,11 @@ struct Recorder : Backend {
         ++frames;
         fills = draws = 0;
     }
-    void fillRect(int, int, int, int, uint32_t) override { ++fills; }
+    uint32_t lastFill = 0;
+    void fillRect(int, int, int, int, uint32_t argb) override {
+        ++fills;
+        lastFill = argb;
+    }
     int blends = 0;
     uint32_t lastBlend = 0;
     void blendRect(int, int, int, int, uint32_t argb) override {
@@ -414,6 +418,46 @@ TEST_CASE("the area around the pages takes the theme's colour") {
     t += 16'666'667;
     CHECK((lpr_canvas_draw(f.canvas, t) & LPR_DRAW_PRESENT) != 0);  // drawn again at once
     CHECK_EQ(f.rec->clear, 0xFF0C0F14u);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("night and sepia pages: the engine draws them, the sheet under the tiles matches") {
+    const std::string path = writeTemp("lpr_canvas_look.pdf", lpr::test::makePdf(2, "Look", 612, 792, ""));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    auto all = [&](auto pred) {
+        bool any = false;
+        for (auto& [id, tex] : f.rec->textures) {
+            if (!pred(tex.centre)) return false;
+            any = true;
+        }
+        return any;
+    };
+    auto rgb = [](uint32_t p, int shift) { return int(p >> shift & 0xFF); };
+    CHECK(all([](uint32_t p) { return (p & 0xFFFFFF) == 0xFFFFFF; }));
+    CHECK_EQ(f.rec->lastFill, 0xFFFFFFFFu);
+
+    lpr_canvas_display d;
+    lpr_canvas_display_init(&d);
+    d.night = 1;
+    lpr_canvas_set_display(f.canvas, &d);
+    f.settle(t);
+    CHECK(all([&](uint32_t p) { return rgb(p, 0) < 0x20 && rgb(p, 8) < 0x20 && rgb(p, 16) < 0x20; }));
+    CHECK_EQ(f.rec->lastFill, 0xFF000000u);
+
+    d.night = 0;
+    d.paper = 0xF4ECD8;  // sepia: every channel scaled, so the order of the bytes does not matter here
+    lpr_canvas_set_display(f.canvas, &d);
+    f.settle(t);
+    CHECK(all([&](uint32_t p) {
+        const int a = rgb(p, 0), b = rgb(p, 8), c = rgb(p, 16);
+        return std::abs(b - 0xEC) <= 2 && ((std::abs(a - 0xF4) <= 2 && std::abs(c - 0xD8) <= 2) ||
+                                           (std::abs(a - 0xD8) <= 2 && std::abs(c - 0xF4) <= 2));
+    }));
+    CHECK_EQ(f.rec->lastFill, 0xFFF4ECD8u);
     std::filesystem::remove(path);
 }
 

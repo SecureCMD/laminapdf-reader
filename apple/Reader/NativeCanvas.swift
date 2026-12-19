@@ -307,11 +307,13 @@ final class NativeCanvas: @unchecked Sendable {
         lpr_canvas_set_layout(handle, &l)
     }
 
-    /// The colour around the pages (0xRRGGBB).
-    func setBackground(_ rgb: UInt32) {
+    /// The colour around the pages (0xRRGGBB) and how pages look.
+    func setDisplay(background rgb: UInt32, look: PageLook) {
         var d = lpr_canvas_display()
         lpr_canvas_display_init(&d)
         d.background = rgb
+        d.night = look == .night ? 1 : 0
+        d.paper = look == .sepia ? PageLook.sepiaPaper : 0
         lpr_canvas_set_display(handle, &d)
     }
 
@@ -378,4 +380,11 @@ final class Outline {
     }
 
     deinit { lpr_outline_close(handle) }
+}
+
+/// How pages look: chosen by the reader, never taken from the theme.
+enum PageLook: Int {
+    case normal, sepia, night
+    /// The sepia page's white (0xRRGGBB).
+    static let sepiaPaper: UInt32 = 0xF4ECD8
 }

@@ -194,7 +194,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
         page = canvas.currentPage
     }
     val dark = isSystemInDarkTheme() && !epaper
-    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view, dark) {
+    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view, dark, settings.pageLook) {
         canvas.setDisplay(
             epaper = epaper,
             fullRefreshEvery = settings.fullRefreshEvery,
@@ -203,6 +203,9 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
             saturation = 1f,
             previewMs = Epaper.tuning.previewMs,
             background = canvasBackground(dark),
+            // Pages take a look only when the reader asks for it, never from the theme; not on e-paper.
+            night = !epaper && settings.pageLook == ReaderSettings.LOOK_NIGHT,
+            paper = if (!epaper && settings.pageLook == ReaderSettings.LOOK_SEPIA) ReaderSettings.SEPIA_PAPER else 0,
         )
         canvas.setPaged(epaper && settings.paged)
         canvas.setTapTurns(settings.turnWith != ReaderSettings.TURN_KEYS)
@@ -262,7 +265,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
         }
         onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
-    // A hardware keyboard: arrows scroll, Space turns, Home and End, Ctrl with + - 0 zooms.
+    // A hardware keyboard: arrows scroll, Space turns, Home and End, Ctrl with + - 0 zooms, Ctrl+Alt+N night.
     fun keyboard(e: KeyEvent): Boolean {
         val line = 48 * density
         val down = e.action == KeyEvent.ACTION_DOWN
@@ -272,6 +275,13 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
             KeyEvent.KEYCODE_DPAD_RIGHT -> { if (down) canvas.scroll(line, 0f); true }
             KeyEvent.KEYCODE_DPAD_LEFT -> { if (down) canvas.scroll(-line, 0f); true }
             KeyEvent.KEYCODE_SPACE -> { if (down) canvas.turn(if (e.isShiftPressed) -1 else 1); true }
+            // Ctrl+Alt+N: night pages on or off.
+            KeyEvent.KEYCODE_N -> (e.isCtrlPressed && e.isAltPressed).also {
+                if (it && down) {
+                    settings.pageLook =
+                        if (settings.pageLook == ReaderSettings.LOOK_NIGHT) ReaderSettings.LOOK_NORMAL else ReaderSettings.LOOK_NIGHT
+                }
+            }
             KeyEvent.KEYCODE_MOVE_HOME -> { if (down) canvas.goToPage(0); true }
             KeyEvent.KEYCODE_MOVE_END -> { if (down) canvas.goToPage(canvas.pageCount - 1); true }
             KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_NUMPAD_ADD ->
@@ -516,6 +526,10 @@ private fun ViewMenu(settings: ReaderSettings, onLayers: (() -> Unit)?) {
             item(R.string.scroll_across, settings.horizontal) { settings.horizontal = true }
             HorizontalDivider()
             item(R.string.right_to_left, settings.rightToLeft) { settings.rightToLeft = !settings.rightToLeft }
+            HorizontalDivider()
+            item(R.string.pages_normal, settings.pageLook == ReaderSettings.LOOK_NORMAL) { settings.pageLook = ReaderSettings.LOOK_NORMAL }
+            item(R.string.pages_sepia, settings.pageLook == ReaderSettings.LOOK_SEPIA) { settings.pageLook = ReaderSettings.LOOK_SEPIA }
+            item(R.string.pages_night, settings.pageLook == ReaderSettings.LOOK_NIGHT) { settings.pageLook = ReaderSettings.LOOK_NIGHT }
             if (onLayers != null) {
                 HorizontalDivider()
                 DropdownMenuItem(

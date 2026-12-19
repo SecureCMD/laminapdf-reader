@@ -29,6 +29,7 @@ class ReaderSettings(context: Context) {
     var searchMatchCase by boolPref("search_match_case", false)
     var searchWholeWords by boolPref("search_whole_words", false)
     var searchIgnoreAccents by boolPref("search_ignore_accents", true)
+    var pageLook by intPref("page_look", LOOK_NORMAL)
 
     /** E-paper mode in effect: detected, or forced either way. */
     val epaper: Boolean
@@ -66,5 +67,10 @@ class ReaderSettings(context: Context) {
         const val SPREADS_NONE = 0
         const val SPREADS_PAIRS = 1
         const val SPREADS_COVER = 2
+        const val LOOK_NORMAL = 0
+        const val LOOK_SEPIA = 1
+        const val LOOK_NIGHT = 2
+        /** The sepia page's white. */
+        const val SEPIA_PAPER = 0xF4ECD8
     }
 }
