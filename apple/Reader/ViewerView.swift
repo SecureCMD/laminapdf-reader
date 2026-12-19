@@ -17,6 +17,12 @@ struct ViewerView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var sidebar = false
     @State private var section = -1
+    @StateObject private var search: SearchModel
+
+    init(doc: OpenDocument) {
+        self.doc = doc
+        _search = StateObject(wrappedValue: SearchModel(canvas: doc.canvas))
+    }
     @AppStorage("spreads") private var spreads = PageLayout.Spreads.single.rawValue
     @AppStorage("across") private var across = false
     @AppStorage("rightToLeft") private var rightToLeft = false
@@ -32,8 +38,17 @@ struct ViewerView: View {
         VStack(spacing: 0) {
             toolbar
             Divider()
+            if search.open {
+                SearchBar(search: search)
+                Divider()
+            }
             HStack(spacing: 0) {
-                if docked && sidebar, let outline = doc.outline {
+                if docked && search.open && !search.query.isEmpty {
+                    SearchResults(search: search)
+                        .frame(width: 320)
+                        .transition(.move(edge: .leading))
+                    Divider()
+                } else if docked && sidebar, let outline = doc.outline {
                     ContentsList(outline: outline, current: section, pick: pick)
                         .frame(width: 320)
                         .transition(.move(edge: .leading))
@@ -58,7 +73,21 @@ struct ViewerView: View {
                 }
             }
         }
+        .alert("Open this link?", isPresented: Binding(get: { doc.link != nil }, set: { if !$0 { doc.link = nil } }),
+               presenting: doc.link) { url in
+            Button("Open") { UIApplication.shared.open(url) }
+            Button("Cancel", role: .cancel) {}
+        } message: { url in
+            Text(url.absoluteString)
+        }
         .onAppear {
+            // Debug: `-search <text>` opens search with that text.
+            let args = ProcessInfo.processInfo.arguments
+            if let i = args.firstIndex(of: "-search"), i + 1 < args.count {
+                search.open = true
+                search.query = args[i + 1]
+                search.run()
+            }
             doc.canvas.setLayout(layout)
             doc.canvas.setBackground(scheme == .dark ? Palette.canvasDark : Palette.canvasLight)
         }
@@ -95,6 +124,11 @@ struct ViewerView: View {
                 Text("\(doc.pageCount) pages").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            Button {
+                if search.open { search.close() } else { search.open = true }
+            } label: { Image(systemName: "magnifyingglass") }
+                .keyboardShortcut("f", modifiers: .command)
+                .accessibilityLabel("Search")
             Menu("View") {
                 Picker("Pages", selection: $spreads) {
                     Text("One page").tag(PageLayout.Spreads.single.rawValue)

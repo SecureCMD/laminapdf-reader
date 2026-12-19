@@ -10,7 +10,7 @@ option(LPR_CANVAS_GLES "Build the OpenGL ES 3 backend" ${ANDROID})
 option(LPR_CANVAS_METAL "Build the Metal backend" ${APPLE})
 
 add_library(lpr_canvas STATIC
-  src/camera.cpp src/canvas.cpp src/layout.cpp src/scheduler.cpp src/tiles.cpp)
+  src/camera.cpp src/canvas.cpp src/layout.cpp src/scheduler.cpp src/search.cpp src/tiles.cpp)
 add_library(LaminaPDFReader::canvas ALIAS lpr_canvas)
 target_include_directories(lpr_canvas PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
                                       PRIVATE ${PROJECT_SOURCE_DIR}/core/src)

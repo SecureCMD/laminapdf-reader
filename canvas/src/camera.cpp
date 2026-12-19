@@ -309,6 +309,11 @@ Camera::Action Camera::touch(const std::vector<Pointer>& p, double t, bool cance
 
 Camera::Action Camera::release(double t) {
     const bool single = maxCount_ == 1;
+    if (single && !moved_ && t - downT_ <= std::max(tapMaxTime, pagedTapMaxTime) && tapLink &&
+        tapLink(downX_, downY_)) {
+        lastTapT_ = -1;  // not the first half of a double tap
+        return Action::Link;
+    }
     if (paged_ && single) {
         // Taps act at once (no double tap here, so no wait): left and right zones turn, the centre opens the
         // menu. A swipe at fit turns too; on a zoomed page a drag only pans.

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -299,8 +300,30 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
             contents = false
         }
     }
+    val search = remember { SearchController(canvas, settings) }
+    SearchEffects(search)
+    var link by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(canvas) {
+        canvas.onLink = { link = canvas.takeLink() }
+        onDispose { canvas.onLink = null }
+    }
+    link?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { link = null },
+            title = { Text(stringResource(R.string.open_link)) },
+            text = { Text(uri) },
+            confirmButton = {
+                TextButton(onClick = {
+                    link = null
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri))) }
+                }) { Text(stringResource(R.string.open)) }
+            },
+            dismissButton = { TextButton(onClick = { link = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
     BackHandler {
         when {
+            search.open -> { search.close(); if (epaper) canvas.refresh(full = true) }
             epaperSettings -> { epaperSettings = false; canvas.refresh(full = true) }
             contents && (epaper || !wide) -> { contents = false; if (epaper) canvas.refresh(full = true) }
             menu -> closeMenu()
@@ -314,11 +337,20 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 title = title,
                 onBack = onClose,
                 onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
+                onSearch = { if (search.open) search.close() else search.open = true },
                 settings = settings,
             )
         }
+        if (search.open) {
+            SearchBar(search, settings, epaper)
+            HorizontalDivider()
+        }
         Row(Modifier.weight(1f)) {
-            if (!epaper && wide && contents) ContentsSheet(tree, section, ::pick)
+            if (!epaper && wide && search.open && search.query.isNotBlank()) {
+                SearchResults(search)
+            } else if (!epaper && wide && contents) {
+                ContentsSheet(tree, section, ::pick)
+            }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AndroidView(factory = { ctx -> CanvasView(ctx, canvas).also { view = it } }, modifier = Modifier.fillMaxSize())
                 if (!epaper && !wide && contents) {
@@ -351,6 +383,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                         onRefresh = { canvas.refresh(full = true) },
                         onSettings = { epaperSettings = true },
                         onContents = if (outline.items.isNotEmpty()) ({ contents = true }) else null,
+                        onSearch = { search.open = true; closeMenu() },
                     )
                 }
                 if (BuildConfig.DEBUG && !menu && !contents) {
@@ -372,7 +405,13 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
 
 /** Top app bar: back to the library, the title, and the contents button when the document has an outline. */
 @Composable
-private fun ViewerTopBar(title: String, onBack: () -> Unit, onContents: (() -> Unit)?, settings: ReaderSettings) {
+private fun ViewerTopBar(
+    title: String,
+    onBack: () -> Unit,
+    onContents: (() -> Unit)?,
+    onSearch: () -> Unit,
+    settings: ReaderSettings,
+) {
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().height(56.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -387,6 +426,7 @@ private fun ViewerTopBar(title: String, onBack: () -> Unit, onContents: (() -> U
             overflow = TextOverflow.Ellipsis,
         )
         if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
+        TextButton(onClick = onSearch) { Text(stringResource(R.string.search), fontSize = 16.sp) }
         ViewMenu(settings)
     }
 }

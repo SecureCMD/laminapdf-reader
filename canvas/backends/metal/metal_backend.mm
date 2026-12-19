@@ -82,6 +82,7 @@ public:
         id<MTLLibrary> library = [device_ newLibraryWithSource:kShaders options:nil error:&error];
         if (!library || !queue_) return false;
         solid_ = pipeline(library, @"solid_fragment");
+        blended_ = pipeline(library, @"solid_fragment", true);
         textured_ = pipeline(library, @"texture_fragment");
         MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
         sd.minFilter = MTLSamplerMinMagFilterLinear;
@@ -89,7 +90,7 @@ public:
         sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
         sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
         sampler_ = [device_ newSamplerStateWithDescriptor:sd];
-        return solid_ && textured_ && sampler_;
+        return solid_ && blended_ && textured_ && sampler_;
     }
 
     uint32_t createTexture(int w, int h, const void* pixels) override {
@@ -147,6 +148,18 @@ public:
         draw(q);
     }
 
+    void blendRect(int x, int y, int w, int h, uint32_t argb) override {
+        if (!encoder_) return;
+        use(blended_);
+        const float a = channel(argb, 24);
+        Quad q = quad(x, y, w, h);
+        q.color[0] = channel(argb, 16) * a;
+        q.color[1] = channel(argb, 8) * a;
+        q.color[2] = channel(argb, 0) * a;
+        q.color[3] = a;
+        draw(q);
+    }
+
     void drawTexture(uint32_t t, int x, int y, int w, int h) override {
         if (!encoder_) return;
         auto it = textures_.find(t);
@@ -175,11 +188,18 @@ public:
 private:
     static float channel(uint32_t argb, int shift) { return float((argb >> shift) & 0xFF) / 255.f; }
 
-    id<MTLRenderPipelineState> pipeline(id<MTLLibrary> library, NSString* fragment) {
+    id<MTLRenderPipelineState> pipeline(id<MTLLibrary> library, NSString* fragment, bool blend = false) {
         MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
         pd.vertexFunction = [library newFunctionWithName:@"quad_vertex"];
         pd.fragmentFunction = [library newFunctionWithName:fragment];
         pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        if (blend) {  // premultiplied colour over the frame
+            pd.colorAttachments[0].blendingEnabled = YES;
+            pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+            pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+            pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            pd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        }
         NSError* error = nil;
         return [device_ newRenderPipelineStateWithDescriptor:pd error:&error];
     }
@@ -212,7 +232,7 @@ private:
     CAMetalLayer* layer_;
     id<MTLDevice> device_ = nil;
     id<MTLCommandQueue> queue_ = nil;
-    id<MTLRenderPipelineState> solid_ = nil, textured_ = nil, current_ = nil;
+    id<MTLRenderPipelineState> solid_ = nil, blended_ = nil, textured_ = nil, current_ = nil;
     id<MTLSamplerState> sampler_ = nil;
     id<CAMetalDrawable> drawable_ = nil;
     id<MTLCommandBuffer> commands_ = nil;

@@ -145,4 +145,62 @@ inline std::string makePdfWithOutline(int pages, const std::vector<OutlineSpec>&
     return out;
 }
 
+// A page of makePdfPages: its content stream (Helvetica is /F1) and its annotation dictionaries, where
+// {P3} stands for a reference to page 3.
+struct FixturePage {
+    std::string content;
+    std::vector<std::string> annots;
+};
+
+inline std::string makePdfPages(const std::vector<FixturePage>& pages, double width = 612, double height = 792) {
+    // Objects: 1 catalog, 2 pages, 3 font, then per page: the page, its content, its annotations.
+    std::vector<int> pageObj;
+    int next = 4;
+    for (const auto& p : pages) {
+        pageObj.push_back(next);
+        next += 2 + int(p.annots.size());
+    }
+    auto ref = [](int obj) { return std::to_string(obj) + " 0 R"; };
+    auto fill = [&](std::string a) {
+        for (size_t i = 0; i < pages.size(); ++i) {
+            const std::string key = "{P" + std::to_string(i) + "}";
+            for (size_t at; (at = a.find(key)) != std::string::npos;) a.replace(at, key.size(), ref(pageObj[i]));
+        }
+        return a;
+    };
+    std::vector<std::string> objs;
+    objs.push_back("<< /Type /Catalog /Pages 2 0 R >>");
+    std::string kids;
+    for (int o : pageObj) kids += ref(o) + " ";
+    objs.push_back("<< /Type /Pages /Count " + std::to_string(pages.size()) + " /Kids [" + kids + "] >>");
+    objs.push_back("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    for (size_t i = 0; i < pages.size(); ++i) {
+        const auto& p = pages[i];
+        const int self = pageObj[i];
+        std::string annots;
+        for (size_t k = 0; k < p.annots.size(); ++k) annots += ref(self + 2 + int(k)) + " ";
+        objs.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + std::to_string(width) + " " +
+                       std::to_string(height) + "] /Resources << /Font << /F1 3 0 R >> >> /Contents " + ref(self + 1) +
+                       (annots.empty() ? std::string() : " /Annots [" + annots + "]") + " >>");
+        objs.push_back("<< /Length " + std::to_string(p.content.size()) + " >>\nstream\n" + p.content + "\nendstream");
+        for (const auto& a : p.annots) objs.push_back(fill(a));
+    }
+    std::string out = "%PDF-1.7\n";
+    std::vector<size_t> offsets;
+    for (size_t i = 0; i < objs.size(); ++i) {
+        offsets.push_back(out.size());
+        out += std::to_string(i + 1) + " 0 obj\n" + objs[i] + "\nendobj\n";
+    }
+    const size_t xref = out.size();
+    out += "xref\n0 " + std::to_string(objs.size() + 1) + "\n0000000000 65535 f \n";
+    for (size_t off : offsets) {
+        char line[24];
+        std::snprintf(line, sizeof line, "%010zu 00000 n \n", off);
+        out += line;
+    }
+    out += "trailer\n<< /Size " + std::to_string(objs.size() + 1) + " /Root 1 0 R >>\nstartxref\n" +
+           std::to_string(xref) + "\n%%EOF\n";
+    return out;
+}
+
 }  // namespace lpr::test
