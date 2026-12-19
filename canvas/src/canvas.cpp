@@ -1117,7 +1117,8 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         lp_render_params_init(&rp);
         rp.background = 0xFFFFFFFFu;
         rp.layers = c->layersChanged ? c->layers : nullptr;
-        rp.look = (c->renderNight ? LP_LOOK_NIGHT : 0u) | (c->renderPanel ? LP_LOOK_COLOR_PANEL : 0u);
+        rp.look =
+            (c->renderNight ? uint32_t(LP_LOOK_NIGHT) : 0u) | (c->renderPanel ? uint32_t(LP_LOOK_COLOR_PANEL) : 0u);
         // Tiles come at steps of scale and are resampled to the screen, which would smear a dither into
         // in-between colours: every level kept, the panel quantizes on its own.
         if (c->renderPanel) rp.levels = 256;
