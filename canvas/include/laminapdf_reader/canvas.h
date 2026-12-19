@@ -30,9 +30,10 @@ typedef struct lpr_canvas lpr_canvas;
 
 /* Events for the shell, called on the UI thread from within lpr_canvas_touch and the commands. */
 typedef enum lpr_canvas_event {
-    LPR_EVENT_MENU = 1, /* a tap on the centre of a paged (or e-paper) screen: show or hide the menu    */
-    LPR_EVENT_PAGE = 2, /* the page read changed; value is the new page, 0-based                        */
-    LPR_EVENT_LINK = 3  /* a tap on a link to a web address or e-mail: take it with lpr_canvas_take_link  */
+    LPR_EVENT_MENU = 1,     /* a tap on the centre of a paged (or e-paper) screen: show or hide the menu    */
+    LPR_EVENT_PAGE = 2,     /* the page read changed; value is the new page, 0-based                        */
+    LPR_EVENT_LINK = 3,     /* a tap on a link to a web address or e-mail: take it with lpr_canvas_take_link  */
+    LPR_EVENT_SELECTION = 4 /* the text selection changed, appeared or went: lpr_canvas_selection        */
 } lpr_canvas_event;
 
 typedef struct lpr_canvas_options {
@@ -106,6 +107,30 @@ void lpr_canvas_go_to(lpr_canvas* canvas, int page, float y);
    NULL or cap 0 it is only measured and kept. Returns the bytes it needs without the NUL; 0 when there is
    none. */
 size_t lpr_canvas_take_link(lpr_canvas* canvas, char* buf, size_t cap);
+
+/* ---- text selection (UI thread) --------------------------------------------------------------------- */
+
+/* A long press (detected by the shell) at a point of the view, in pixels: selects the word there and turns
+   the touch that is still down into a selection drag (it extends the selection instead of moving the page)
+   until it lifts. Returns 1 when there was text there. Afterwards the canvas draws the selection with a
+   handle at each end; dragging a handle moves that end, a tap elsewhere clears it, scrolling keeps it.
+   A selection stays within one page. */
+int lpr_canvas_select_at(lpr_canvas* canvas, float x_px, float y_px);
+void lpr_canvas_select_clear(lpr_canvas* canvas);
+
+typedef struct lpr_selection {
+    uint32_t size;
+    int active;
+    int page;             /* 0-based                                                                  */
+    int dragging;         /* a finger is extending it or moving a handle: wait to show actions         */
+    float x0, y0, x1, y1; /* its bounds on screen, pixels (may lie off screen): to place the actions   */
+} lpr_selection;
+
+void lpr_selection_init(lpr_selection* selection);
+void lpr_canvas_selection(lpr_canvas* canvas, lpr_selection* out);
+/* The selected text (UTF-8, lines joined with spaces, NUL-terminated, cut to cap at a character). Returns the
+   bytes it needs without the NUL; 0 when nothing is selected. */
+size_t lpr_canvas_selection_text(lpr_canvas* canvas, char* buf, size_t cap);
 
 /* ---- search (any thread) --------------------------------------------------------------------------- */
 

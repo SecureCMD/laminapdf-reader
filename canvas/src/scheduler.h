@@ -76,6 +76,8 @@ public:
     int rendered() const { return rendered_.load(); }
     double renderMsAverage() const;
     int pagesLoaded() const;
+    // The text of a page that is loaded for drawing (the caller closes it); null when it is not loaded.
+    lp_text* pageText(int page);
     // The links of a page that has been loaded for drawing; false when it has not been loaded yet.
     bool links(int page, std::vector<PageLink>* out) const;
     int tileSize() const { return tileSize_; }

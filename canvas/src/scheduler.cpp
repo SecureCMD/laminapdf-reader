@@ -249,6 +249,21 @@ void Scheduler::worker() {
     }
 }
 
+lp_text* Scheduler::pageText(int page) {
+    std::shared_ptr<PageSlot> slot;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        auto it = pageCache_.find(page);
+        if (it == pageCache_.end()) return nullptr;
+        slot = it->second.slot;
+    }
+    std::lock_guard<std::mutex> lock(slot->m);
+    lp_text* text = nullptr;
+    // A loaded page is immutable: its text can be taken while workers draw it.
+    if (slot->page && lp_page_text(slot->page, &text) != LP_OK) text = nullptr;
+    return text;
+}
+
 bool Scheduler::links(int page, std::vector<PageLink>* out) const {
     std::lock_guard<std::mutex> lock(m_);
     auto it = links_.find(page);

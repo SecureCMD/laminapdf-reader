@@ -42,6 +42,11 @@ constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;  // e-paper: no grey band to 
 constexpr uint32_t kPaper = 0xFFFFFFFF;
 constexpr uint32_t kHit = 0x73FFD400;         // search matches (45 % yellow)
 constexpr uint32_t kCurrentHit = 0x8CFF8C00;  // the match shown (55 % orange)
+constexpr uint32_t kSelection = 0x471D5BD6;   // selected text (28 % accent)
+constexpr uint32_t kHandle = 0xFF1D5BD6;      // selection handles
+constexpr double kKnobDp = 8;                 // a handle's knob, below the line
+constexpr double kHandleReachDp = 28;         // a finger this close to a knob takes the handle
+constexpr double kSelectTolerance = 8;        // page units around a long press that still find text
 constexpr double kLinkSlopDp =
     6;  // links answer a little outside their area                // a page whose tiles are not ready
 constexpr size_t kTrimEngineBytes = size_t(16) << 20;  // decoded images kept per document under pressure
@@ -84,6 +89,21 @@ struct ViewKey {
 };
 
 }  // namespace
+
+// The text selection: characters first..last of one page, its line rectangles as fractions of the page.
+struct Selection {
+    enum class Drag { None, Extend, Start, End };
+    bool active = false;
+    int page = -1;
+    int first = 0, last = 0;
+    int wordFirst = 0, wordLast = 0;  // the word the long press chose: an extending drag keeps it
+    lp_text* text = nullptr;          // of that page, owned
+    std::vector<Rect> rects;
+    Drag drag = Drag::None;
+    size_t lastCount = 0;  // pointers down at the previous touch
+    double tapX = 0, tapY = 0, tapT = 0;
+    bool tapMoved = false;
+};
 
 struct lpr_canvas {
     lpr_core* core = nullptr;
@@ -137,6 +157,7 @@ struct lpr_canvas {
     std::unique_ptr<Search> search;
     // Links: the one a tap hit (inputMutex), and the last web address tapped for the shell (linkMutex).
     PageLink tapped;
+    Selection selection;  // inputMutex
     std::mutex linkMutex;
     std::string pendingUri;
 };
@@ -155,6 +176,11 @@ namespace {
 
 void closeDocument(lpr_canvas* c) {
     if (c->search) c->search->stop();
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        if (c->selection.text) lp_text_close(c->selection.text);
+        c->selection = Selection{};
+    }
     c->scheduler->setDocument(nullptr, {});
     if (c->doc) lp_document_close(c->doc);
     c->doc = nullptr;
@@ -638,6 +664,124 @@ void followLink(lpr_canvas* c) {
 
 }  // namespace
 
+namespace {
+
+// Called with inputMutex held. The page under a point of the view, or -1.
+int pageAtScreen(lpr_canvas* c, double sx, double sy) {
+    const Camera& cam = c->camera;
+    if (c->layout.count() == 0) return -1;
+    const double x = cam.x() + sx / cam.zoom(), y = cam.y() + sy / cam.zoom();
+    int first = 0, last = -1;
+    c->layout.pagesIn({x - 1, y - 1, 2, 2}, &first, &last);
+    for (int i = first; i <= last; ++i) {
+        const Rect& r = c->layout.page(i);
+        if (x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom()) return i;
+    }
+    return -1;
+}
+
+// A point of the view in the units of a page (it may lie outside the page).
+void screenToPage(lpr_canvas* c, int page, double sx, double sy, double* px, double* py) {
+    const Camera& cam = c->camera;
+    const Rect& r = c->layout.page(page);
+    const double x = cam.x() + sx / cam.zoom(), y = cam.y() + sy / cam.zoom();
+    pagePoint(c->pages[size_t(page)].box, (x - r.x) / r.w, (y - r.y) / r.h, px, py);
+}
+
+void selectionRects(lpr_canvas* c) {
+    Selection& s = c->selection;
+    s.rects.clear();
+    if (!s.text) return;
+    const int count = s.last - s.first + 1;
+    const int n = lp_text_selection(s.text, s.first, count, nullptr, 0);
+    std::vector<lp_quad> quads(size_t(std::max(0, n)));
+    lp_text_selection(s.text, s.first, count, quads.data(), n);
+    for (const lp_quad& q : quads) s.rects.push_back(quadFraction(c->pages[size_t(s.page)].box, q));
+}
+
+void clearSelection(lpr_canvas* c) {
+    Selection& s = c->selection;
+    if (s.text) lp_text_close(s.text);
+    s = Selection{};
+}
+
+// The handles' knobs on screen: below the start of the first line and the end of the last.
+bool handlePoints(const lpr_canvas* c, const Camera& cam, const Selection& s, double knob, double* sx, double* sy,
+                  double* ex, double* ey) {
+    if (!s.active || s.rects.empty() || s.page < 0 || s.page >= c->layout.count()) return false;
+    const Rect& pr = c->layout.page(s.page);
+    const Rect a = onPage(pr, s.rects.front()), b = onPage(pr, s.rects.back());
+    *sx = (a.x - cam.x()) * cam.zoom();
+    *sy = (a.bottom() - cam.y()) * cam.zoom() + knob;
+    *ex = (b.right() - cam.x()) * cam.zoom();
+    *ey = (b.bottom() - cam.y()) * cam.zoom() + knob;
+    return true;
+}
+
+// Selection gestures, before the camera sees the touch (inputMutex held). True when the touch was used here.
+bool selectionTouch(lpr_canvas* c, const std::vector<Pointer>& p, double t, bool cancelled, bool* changed) {
+    Selection& s = c->selection;
+    const bool down = s.lastCount == 0 && p.size() == 1;
+    s.lastCount = p.size();
+    const double slop = c->camera.tapSlop;
+    if (s.drag != Selection::Drag::None) {
+        if (p.size() != 1 || cancelled) {
+            s.drag = Selection::Drag::None;  // lifted (or a second finger): the selection stays
+            *changed = true;
+            return true;
+        }
+        double px, py;
+        screenToPage(c, s.page, p[0].x, p[0].y, &px, &py);
+        const int hit = lp_text_hit(s.text, px, py, 1e9);  // the nearest character, wherever the finger is
+        if (hit < 0) return true;
+        const int first = s.first, last = s.last;
+        switch (s.drag) {
+            case Selection::Drag::Extend:
+                s.first = std::min(s.wordFirst, hit);
+                s.last = std::max(s.wordLast, hit);
+                break;
+            case Selection::Drag::Start: s.first = std::min(hit, s.last); break;
+            case Selection::Drag::End: s.last = std::max(hit, s.first); break;
+            case Selection::Drag::None: break;
+        }
+        if (s.first != first || s.last != last) {
+            selectionRects(c);
+            *changed = true;
+        }
+        return true;
+    }
+    if (!s.active) return false;
+    if (down) {
+        // A finger on a handle drags that end.
+        const double knob = kKnobDp * c->options.density, reach = kHandleReachDp * c->options.density;
+        double sx, sy, ex, ey;
+        if (handlePoints(c, c->camera, s, knob, &sx, &sy, &ex, &ey)) {
+            const double ds = std::hypot(p[0].x - sx, p[0].y - sy), de = std::hypot(p[0].x - ex, p[0].y - ey);
+            if (std::min(ds, de) <= reach) {
+                s.drag = ds <= de ? Selection::Drag::Start : Selection::Drag::End;
+                *changed = true;
+                return true;
+            }
+        }
+        s.tapX = p[0].x, s.tapY = p[0].y, s.tapT = t, s.tapMoved = false;
+        return false;
+    }
+    if (!p.empty()) {
+        if (std::hypot(p[0].x - s.tapX, p[0].y - s.tapY) > slop || p.size() > 1) s.tapMoved = true;
+        return false;
+    }
+    // Lifted: a tap clears the selection and does nothing else (no page turn, no link, no menu).
+    if (!cancelled && !s.tapMoved && t - s.tapT <= 0.5) {
+        clearSelection(c);
+        c->camera.touch({}, t, true);
+        *changed = true;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, lpr_canvas** out) {
     if (!core || !out || (options && options->size < sizeof(lpr_canvas_options))) return LPR_ERR_ARGUMENT;
     *out = nullptr;
@@ -748,15 +892,20 @@ void lpr_canvas_touch(lpr_canvas* c, int count, const int32_t* ids, const float*
     for (int i = 0; i < count; ++i) p.push_back({ids[i], xy[2 * i], xy[2 * i + 1]});
     Camera::Action action = Camera::Action::None;
     int before, after;
+    bool selectionChanged = false, selected = false;
     {
         std::lock_guard<std::mutex> lock(c->inputMutex);
         before = c->camera.page();
-        action = c->camera.touch(p, seconds(timeNs), cancelled != 0);
+        if (!selectionTouch(c, p, seconds(timeNs), cancelled != 0, &selectionChanged))
+            action = c->camera.touch(p, seconds(timeNs), cancelled != 0);
         after = c->camera.page();
+        selected = c->selection.active;
+        if (selectionChanged) c->refreshWanted = true;
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
     if (action == Camera::Action::Link) followLink(c);
     if (!c->options.event) return;
+    if (selectionChanged) c->options.event(c->options.event_user, LPR_EVENT_SELECTION, selected ? 1 : 0);
     if (after != before) c->options.event(c->options.event_user, LPR_EVENT_PAGE, after);
     if (action == Camera::Action::Menu) c->options.event(c->options.event_user, LPR_EVENT_MENU, 0);
 }
@@ -782,6 +931,8 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     ++c->frame;
     Camera cam;
     lpr_canvas_display display;
+    int selPage = -1;
+    std::vector<Rect> selRects;
     bool animating, touching, refresh, full;
     {
         std::lock_guard<std::mutex> lock(c->inputMutex);
@@ -789,6 +940,10 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         touching = c->camera.touching();
         cam = c->camera;
         display = c->display;
+        if (c->selection.active) {
+            selPage = c->selection.page;
+            selRects = c->selection.rects;
+        }
         refresh = c->refreshWanted;
         full = c->fullWanted;
     }
@@ -979,6 +1134,24 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
             toScreen(onPage(pr, f), &x, &y, &w, &h);
             c->backend->blendRect(x, y, std::max(1, w), std::max(1, h), current ? kCurrentHit : kHit);
         }
+        if (i == selPage)
+            for (const Rect& f : selRects) {
+                toScreen(onPage(pr, f), &x, &y, &w, &h);
+                c->backend->blendRect(x, y, std::max(1, w), std::max(1, h), kSelection);
+            }
+    }
+    if (present && c->backend && selPage >= first && selPage <= last && !selRects.empty()) {
+        // Handles: a bar along each end of the selection and a knob below it.
+        const double d = c->options.density;
+        const int bar = std::max(1, int(std::lround(2 * d))), knob = int(std::lround(2 * kKnobDp * d));
+        const Rect& pr = c->layout.page(selPage);
+        int x, y, w, h;
+        toScreen(onPage(pr, selRects.front()), &x, &y, &w, &h);
+        c->backend->fillRect(x - bar / 2, y, bar, h, kHandle);
+        c->backend->fillRect(x - knob / 2, y + h, knob, knob, kHandle);
+        toScreen(onPage(pr, selRects.back()), &x, &y, &w, &h);
+        c->backend->fillRect(x + w - bar / 2, y, bar, h, kHandle);
+        c->backend->fillRect(x + w - knob / 2, y + h, knob, knob, kHandle);
     }
     if (present && c->backend) c->backend->end();
     if (present) {
@@ -1249,4 +1422,92 @@ int lpr_canvas_search_step(lpr_canvas* c, int direction) {
     }
     lpr_canvas_search_show(c, i);
     return i;
+}
+
+int lpr_canvas_select_at(lpr_canvas* c, float x, float y) {
+    if (!c || !std::isfinite(x) || !std::isfinite(y)) return 0;
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        const int page = pageAtScreen(c, x, y);
+        if (page < 0) return 0;
+        lp_text* text = c->scheduler->pageText(page);
+        if (!text) return 0;
+        double px, py;
+        screenToPage(c, page, x, y, &px, &py);
+        const int hit = lp_text_hit(text, px, py, kSelectTolerance);
+        if (hit < 0) {
+            lp_text_close(text);
+            return 0;
+        }
+        int first = hit;
+        int len = lp_text_word(text, hit, &first);
+        if (len <= 0) first = hit, len = 1;
+        clearSelection(c);
+        Selection& s = c->selection;
+        s.active = true;
+        s.page = page;
+        s.text = text;
+        s.first = s.wordFirst = first;
+        s.last = s.wordLast = first + len - 1;
+        s.drag = Selection::Drag::Extend;
+        s.lastCount = 1;
+        selectionRects(c);
+        c->camera.touch({}, 0, true);  // the finger now extends the selection: no pan, no fling
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+    if (c->options.event) c->options.event(c->options.event_user, LPR_EVENT_SELECTION, 1);
+    return 1;
+}
+
+void lpr_canvas_select_clear(lpr_canvas* c) {
+    if (!c) return;
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        if (!c->selection.active) return;
+        clearSelection(c);
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+    if (c->options.event) c->options.event(c->options.event_user, LPR_EVENT_SELECTION, 0);
+}
+
+void lpr_selection_init(lpr_selection* s) {
+    if (!s) return;
+    std::memset(s, 0, sizeof *s);
+    s->size = sizeof *s;
+    s->page = -1;
+}
+
+void lpr_canvas_selection(lpr_canvas* c, lpr_selection* out) {
+    if (!c || !out || out->size < sizeof(lpr_selection)) return;
+    std::lock_guard<std::mutex> lock(c->inputMutex);
+    const Selection& s = c->selection;
+    const Camera& cam = c->camera;
+    out->active = s.active ? 1 : 0;
+    out->page = s.active ? s.page : -1;
+    out->dragging = s.drag != Selection::Drag::None ? 1 : 0;
+    out->x0 = out->y0 = out->x1 = out->y1 = 0;
+    if (!s.active || s.rects.empty()) return;
+    const Rect& pr = c->layout.page(s.page);
+    double x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
+    for (const Rect& f : s.rects) {
+        const Rect r = onPage(pr, f);
+        x0 = std::min(x0, r.x), y0 = std::min(y0, r.y), x1 = std::max(x1, r.right()), y1 = std::max(y1, r.bottom());
+    }
+    out->x0 = float((x0 - cam.x()) * cam.zoom());
+    out->y0 = float((y0 - cam.y()) * cam.zoom());
+    out->x1 = float((x1 - cam.x()) * cam.zoom());
+    out->y1 = float((y1 - cam.y()) * cam.zoom());
+}
+
+size_t lpr_canvas_selection_text(lpr_canvas* c, char* buf, size_t cap) {
+    if (!c) return 0;
+    std::lock_guard<std::mutex> lock(c->inputMutex);
+    const Selection& s = c->selection;
+    if (!s.active || !s.text) {
+        if (buf && cap > 0) buf[0] = '\0';
+        return 0;
+    }
+    return lp_text_plain(s.text, s.first, s.last - s.first + 1, buf, cap);
 }
