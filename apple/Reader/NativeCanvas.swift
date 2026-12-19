@@ -89,6 +89,18 @@ final class NativeCanvas: @unchecked Sendable {
     var pageCount: Int { Int(lpr_canvas_page_count(handle)) }
     var currentPage: Int { Int(lpr_canvas_current_page(handle)) }
     func goTo(page: Int, y: Float) { lpr_canvas_go_to(handle, Int32(page), y) }
+    /// Where reading is: the page and the point of it at the top of the screen, for `goTo(page:y:)`.
+    func readingPoint() -> (page: Int, y: Float) {
+        var y: Float = 0
+        let page = Int(lpr_canvas_reading_point(handle, &y))
+        return (page, y)
+    }
+
+    /// The identity of the open document's bytes (64 hexadecimal digits), or "" when none is open.
+    func fingerprint() -> String {
+        var id = [CChar](repeating: 0, count: 65)
+        return lpr_canvas_fingerprint(handle, &id) != 0 ? String(cString: id) : ""
+    }
     func fit() { lpr_canvas_fit(handle) }
     func goTo(page: Int) { lpr_canvas_go_to_page(handle, Int32(page)) }
     /// Forward (positive) or back in reading order: a screen when continuous, a step or a page when paged.

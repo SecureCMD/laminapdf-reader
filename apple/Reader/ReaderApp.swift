@@ -63,13 +63,41 @@ struct RootView: View {
     }
 }
 
-/// A document the user opened before, reopened through a bookmark to its file.
+/// A document the user opened before, reopened through a bookmark to its file, and where reading stopped. It is
+/// found again by its document's fingerprint, so a moved or renamed copy resumes.
 struct Recent: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
     var bookmark: Data
     var pages: Int
     var opened: Date
+    var fingerprint = ""
+    var page = 0
+    var y: Float = 0
+    var pinned = false
+
+    init(id: UUID, name: String, bookmark: Data, pages: Int, opened: Date, fingerprint: String) {
+        self.id = id
+        self.name = name
+        self.bookmark = bookmark
+        self.pages = pages
+        self.opened = opened
+        self.fingerprint = fingerprint
+    }
+
+    // Entries saved by earlier versions lack the later fields.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        bookmark = try c.decode(Data.self, forKey: .bookmark)
+        pages = try c.decode(Int.self, forKey: .pages)
+        opened = try c.decode(Date.self, forKey: .opened)
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint) ?? ""
+        page = try c.decodeIfPresent(Int.self, forKey: .page) ?? 0
+        y = try c.decodeIfPresent(Float.self, forKey: .y) ?? 0
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+    }
 }
 
 /// An open document: its canvas, its file access and what the viewer shows about it.
@@ -83,6 +111,10 @@ final class OpenDocument: ObservableObject, Identifiable {
     @Published var outline: Outline?
     /// A tapped web link waiting for the reader's answer.
     @Published var link: URL?
+    /// The identity of the document's bytes: the key of its recent entry.
+    var fingerprint = ""
+    /// Called when the page read changes, to remember it.
+    var onRead: (() -> Void)?
 
     init(canvas: NativeCanvas, url: URL, scoped: Bool) {
         self.canvas = canvas
@@ -90,7 +122,10 @@ final class OpenDocument: ObservableObject, Identifiable {
         self.scoped = scoped
         name = url.deletingPathExtension().lastPathComponent
         pageCount = canvas.pageCount
-        canvas.onPage = { [weak self] p in self?.page = p }
+        canvas.onPage = { [weak self] p in
+            self?.page = p
+            self?.onRead?()
+        }
         canvas.onLink = { [weak self] in
             guard let self, let s = self.canvas.takeLink(), let url = URL(string: s) else { return }
             self.link = url
@@ -105,6 +140,8 @@ final class OpenDocument: ObservableObject, Identifiable {
 @MainActor
 final class ReaderModel: ObservableObject {
     @Published private(set) var recents: [Recent] = []
+    /// Entries whose file could not be reached at the last check.
+    @Published private(set) var unavailable: Set<UUID> = []
     @Published var document: OpenDocument?
     @Published var error: String?
     @Published var opening = false
@@ -123,7 +160,10 @@ final class ReaderModel: ObservableObject {
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
                                             queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.trim(level: 1) }
+            MainActor.assumeIsolated {
+                self?.saveReading()
+                self?.trim(level: 1)
+            }
         })
     }
 
@@ -162,8 +202,15 @@ final class ReaderModel: ObservableObject {
                     return
                 }
                 let doc = OpenDocument(canvas: canvas, url: url, scoped: scoped)
+                doc.fingerprint = canvas.fingerprint()
+                // Back where reading stopped.
+                if let entry = self.remember(url, pages: doc.pageCount, fingerprint: doc.fingerprint),
+                   entry.page > 0 || entry.y > 0 {
+                    canvas.goTo(page: entry.page, y: entry.y)
+                    doc.page = canvas.currentPage
+                }
+                doc.onRead = { [weak self] in self?.saveReading() }
                 self.document = doc
-                self.remember(url, pages: doc.pageCount)
                 Task.detached(priority: .utility) {
                     let outline = canvas.outline()
                     await MainActor.run { doc.outline = outline }
@@ -175,31 +222,92 @@ final class ReaderModel: ObservableObject {
     func open(_ recent: Recent) {
         var stale = false
         guard let url = try? URL(resolvingBookmarkData: recent.bookmark, bookmarkDataIsStale: &stale) else {
+            unavailable.insert(recent.id)
             error = "This file is no longer available."
             return
         }
         open(url)
     }
 
-    func close() { document = nil }
+    func close() {
+        saveReading()
+        document = nil
+    }
+
+    /// Pinned first, then the most recently opened.
+    var shownRecents: [Recent] {
+        recents.sorted { $0.pinned != $1.pinned ? $0.pinned : $0.opened > $1.opened }
+    }
 
     func forget(_ recent: Recent) {
         recents.removeAll { $0.id == recent.id }
+        unavailable.remove(recent.id)
         Thumbnails.shared.forget(recent.id)
         save()
     }
 
-    private func remember(_ url: URL, pages: Int) {
-        guard let bookmark = try? url.bookmarkData() else { return }
-        let name = url.deletingPathExtension().lastPathComponent
-        // The same document keeps its entry (and its picture), moved to the front.
-        let previous = recents.first { $0.name == name && $0.pages == pages }
-        recents.removeAll { $0.name == name && $0.pages == pages }
-        let recent = Recent(id: previous?.id ?? UUID(), name: name, bookmark: bookmark, pages: pages, opened: Date())
-        recents.insert(recent, at: 0)
-        if previous == nil { Thumbnails.shared.make(recent.id, url: url) }
-        while recents.count > 60 { Thumbnails.shared.forget(recents.removeLast().id) }
+    func pin(_ recent: Recent, _ on: Bool) {
+        guard let i = recents.firstIndex(where: { $0.id == recent.id }) else { return }
+        recents[i].pinned = on
         save()
+    }
+
+    /// Looks for every entry's file (off the main thread) and marks the ones that cannot be reached.
+    func check() {
+        let entries = recents
+        Task.detached(priority: .utility) {
+            var missing: Set<UUID> = []
+            for r in entries {
+                var stale = false
+                guard let url = try? URL(resolvingBookmarkData: r.bookmark, bookmarkDataIsStale: &stale) else {
+                    missing.insert(r.id)
+                    continue
+                }
+                let scoped = url.startAccessingSecurityScopedResource()
+                if !FileManager.default.isReadableFile(atPath: url.path) { missing.insert(r.id) }
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            }
+            await MainActor.run { self.unavailable = missing }
+        }
+    }
+
+    /// Remembers where reading is in the open document.
+    func saveReading() {
+        guard let doc = document, !doc.fingerprint.isEmpty,
+              let i = recents.firstIndex(where: { $0.fingerprint == doc.fingerprint }) else { return }
+        let (page, y) = doc.canvas.readingPoint()
+        guard recents[i].page != page || recents[i].y != y else { return }
+        recents[i].page = page
+        recents[i].y = y
+        save()
+    }
+
+    /// The document's entry moves to the front (made the first time); returns it as it was, with the place to
+    /// resume, or nil for a document not seen before.
+    private func remember(_ url: URL, pages: Int, fingerprint: String) -> Recent? {
+        guard let bookmark = try? url.bookmarkData() else { return nil }
+        let name = url.deletingPathExtension().lastPathComponent
+        // The same document keeps its entry (and its picture): found by its bytes, or for entries saved before
+        // fingerprints, by name and page count.
+        let index = recents.firstIndex { !fingerprint.isEmpty && $0.fingerprint == fingerprint }
+            ?? recents.firstIndex { $0.fingerprint.isEmpty && $0.name == name && $0.pages == pages }
+        let previous = index.map { recents.remove(at: $0) }
+        var recent = Recent(id: previous?.id ?? UUID(), name: name, bookmark: bookmark, pages: pages, opened: Date(),
+                            fingerprint: fingerprint)
+        recent.page = previous?.page ?? 0
+        recent.y = previous?.y ?? 0
+        recent.pinned = previous?.pinned ?? false
+        recents.insert(recent, at: 0)
+        unavailable.remove(recent.id)
+        if previous == nil { Thumbnails.shared.make(recent.id, url: url) }
+        // Unpinned entries beyond the limit go, the oldest first.
+        let extra = recents.filter { !$0.pinned }.sorted { $0.opened > $1.opened }.dropFirst(60)
+        for r in extra {
+            recents.removeAll { $0.id == r.id }
+            Thumbnails.shared.forget(r.id)
+        }
+        save()
+        return previous
     }
 
     private func save() {

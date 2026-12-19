@@ -13,9 +13,11 @@ struct LibraryView: View {
     @EnvironmentObject private var model: ReaderModel
     @State private var picking = false
     @State private var query = ""
+    @State private var missing: Recent?
 
     private var shown: [Recent] {
-        query.isEmpty ? model.recents : model.recents.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        let all = model.shownRecents
+        return query.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
@@ -32,9 +34,13 @@ struct LibraryView: View {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 170, maximum: 200), spacing: 24)],
                                   spacing: 24) {
                             ForEach(shown) { recent in
-                                Button { model.open(recent) } label: { RecentTile(recent: recent) }
+                                let gone = model.unavailable.contains(recent.id)
+                                Button {
+                                    if gone { missing = recent } else { model.open(recent) }
+                                } label: { RecentTile(recent: recent, gone: gone) }
                                     .buttonStyle(.plain)
                                     .contextMenu {
+                                        Button(recent.pinned ? "Unpin" : "Pin") { model.pin(recent, !recent.pinned) }
                                         Button("Remove from Recent", role: .destructive) { model.forget(recent) }
                                     }
                             }
@@ -55,6 +61,14 @@ struct LibraryView: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf]) { result in
             if case let .success(url) = result { model.open(url) }
         }
+        .onAppear { model.check() }
+        .alert(missing?.name ?? "", isPresented: Binding(get: { missing != nil }, set: { if !$0 { missing = nil } }),
+               presenting: missing) { recent in
+            Button("Remove from Recent", role: .destructive) { model.forget(recent) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This file is no longer available. It may have been moved or deleted.")
+        }
         .alert(model.error ?? "", isPresented: Binding(get: { model.error != nil },
                                                        set: { if !$0 { model.error = nil } })) {
             Button("OK", role: .cancel) {}
@@ -64,6 +78,7 @@ struct LibraryView: View {
 
 private struct RecentTile: View {
     let recent: Recent
+    let gone: Bool
     @ObservedObject private var thumbnails = Thumbnails.shared
 
     var body: some View {
@@ -71,7 +86,7 @@ private struct RecentTile: View {
             Color(uiColor: .secondarySystemBackground)
                 .aspectRatio(0.75, contentMode: .fit)
                 .overlay {
-                    if let image = thumbnails.image(for: recent) {
+                    if !gone, let image = thumbnails.image(for: recent) {
                         Image(uiImage: image).resizable().scaledToFit()
                             .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
                     } else {
@@ -79,8 +94,15 @@ private struct RecentTile: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 6))
-            Text(recent.name).font(.subheadline).lineLimit(2)
-            Text("\(recent.pages) pages").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if recent.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
+                Text(recent.name).font(.subheadline).lineLimit(2)
+            }
+            if gone {
+                Text("Unavailable").font(.caption).foregroundStyle(.red)
+            } else {
+                Text("\(recent.page + 1) / \(recent.pages)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
         }
         .contentShape(Rectangle())
     }
