@@ -325,6 +325,8 @@ typedef struct lpr_canvas_display {
     uint32_t background;     /* 0xAARRGGBB around the pages (a dark theme); 0 = the light default         */
     int night;               /* pages drawn dark: lightness inverted, hues kept, images as they are       */
     uint32_t paper;          /* 0xRRGGBB the pages' white becomes (sepia, for example); 0 = white         */
+    int color_panel;         /* colour e-paper: colours strengthened for the panel's filter, colour shared
+                                by each 2x2 block (pixels keep their own lightness)                       */
 } lpr_canvas_display;
 
 void lpr_canvas_display_init(lpr_canvas_display* display);

@@ -30,6 +30,7 @@ class ReaderSettings(context: Context) {
     var searchWholeWords by boolPref("search_whole_words", false)
     var searchIgnoreAccents by boolPref("search_ignore_accents", true)
     var pageLook by intPref("page_look", LOOK_NORMAL)
+    var colorPanelMode by intPref("color_panel_mode", MODE_AUTO)
 
     /** E-paper mode in effect: detected, or forced either way. */
     val epaper: Boolean
@@ -37,6 +38,14 @@ class ReaderSettings(context: Context) {
             MODE_ON -> true
             MODE_OFF -> false
             else -> Epaper.detected
+        }
+
+    /** Pages drawn for a colour e-paper panel: detected, or forced either way. */
+    val colorPanel: Boolean
+        get() = when (colorPanelMode) {
+            MODE_ON -> true
+            MODE_OFF -> false
+            else -> Epaper.colorDetected
         }
 
     private fun intPref(key: String, default: Int) = object {

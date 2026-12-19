@@ -19,6 +19,9 @@ object Epaper {
     /** The device has an e-paper screen. */
     val detected: Boolean by lazy { Build.MANUFACTURER.equals("ONYX", ignoreCase = true) }
 
+    /** The e-paper screen has a colour filter (the colour models are named with a trailing C or "Color"). */
+    val colorDetected: Boolean by lazy { detected && Regex("(?i:color)|C(Pro)?$").containsMatchIn(Build.MODEL.replace(" ", "")) }
+
     /** Update modes for the canvas's frames, or null. */
     val panel: BooxPanel? by lazy { if (detected) BooxPanel.create() else null }
 

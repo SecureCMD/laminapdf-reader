@@ -209,7 +209,7 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeFit(JNIEnv*,
 
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetDisplay(
     JNIEnv*, jobject, jlong h, jboolean epaper, jint fullEvery, jboolean flash, jfloat darkness, jfloat saturation,
-    jint previewMs, jint background, jboolean night, jint paper) {
+    jint previewMs, jint background, jboolean night, jint paper, jboolean colorPanel) {
     lpr_canvas_display d;
     lpr_canvas_display_init(&d);
     d.epaper = epaper ? 1 : 0;
@@ -221,6 +221,7 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetDisplay(
     d.background = uint32_t(background);
     d.night = night ? 1 : 0;
     d.paper = uint32_t(paper);
+    d.color_panel = colorPanel ? 1 : 0;
     lpr_canvas_set_display(bridge(h)->canvas, &d);
 }
 
