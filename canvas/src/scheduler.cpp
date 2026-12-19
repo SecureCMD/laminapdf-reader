@@ -117,6 +117,7 @@ void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages, lp_la
     layers_ = layers;
     pages_ = std::move(pages);
     links_.clear();
+    comments_.clear();
     rendered_ = 0;
     renderMicros_ = 0;
 }
@@ -277,6 +278,14 @@ lp_text* Scheduler::pageText(int page) {
     return text;
 }
 
+bool Scheduler::comments(int page, std::vector<Comment>* out) const {
+    std::lock_guard<std::mutex> lock(m_);
+    auto it = comments_.find(page);
+    if (it == comments_.end()) return false;
+    *out = it->second;
+    return true;
+}
+
 bool Scheduler::links(int page, std::vector<PageLink>* out) const {
     std::lock_guard<std::mutex> lock(m_);
     auto it = links_.find(page);
@@ -316,8 +325,12 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
     }
     if (loaded) {
         std::vector<PageLink> links = pageLinks(doc, page, spec.box, pages_);
+        std::vector<Comment> comments = pageComments(page, key.page, spec.box);
         std::lock_guard<std::mutex> lock(m_);
-        if (generation == generation_) links_[key.page] = std::move(links);
+        if (generation == generation_) {
+            links_[key.page] = std::move(links);
+            comments_[key.page] = std::move(comments);
+        }
     }
 
     const PageGrid grid = pageGrid(spec.box, spec.width, spec.height, key.level, tileSize_);

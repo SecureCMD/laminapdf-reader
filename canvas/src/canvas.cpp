@@ -26,6 +26,7 @@
 #include "backend.h"
 #include "camera.h"
 #include "canvas_internal.h"
+#include "comments.h"
 #include "core_internal.h"
 #include "layout.h"
 #include "page_units.h"
@@ -43,10 +44,12 @@ constexpr uint32_t kPaper = 0xFFFFFFFF;
 constexpr uint32_t kHit = 0x73FFD400;         // search matches (45 % yellow)
 constexpr uint32_t kCurrentHit = 0x8CFF8C00;  // the match shown (55 % orange)
 constexpr uint32_t kSelection = 0x471D5BD6;   // selected text (28 % accent)
-constexpr uint32_t kHandle = 0xFF1D5BD6;      // selection handles
-constexpr double kKnobDp = 8;                 // a handle's knob, below the line
-constexpr double kHandleReachDp = 28;         // a finger this close to a knob takes the handle
-constexpr double kSelectTolerance = 8;        // page units around a long press that still find text
+constexpr uint32_t kMarked = 0x2E1D5BD6;      // the comment being read (18 % accent), with an outline
+constexpr uint32_t kMarkedEdge = 0xFF1D5BD6;
+constexpr uint32_t kHandle = 0xFF1D5BD6;  // selection handles
+constexpr double kKnobDp = 8;             // a handle's knob, below the line
+constexpr double kHandleReachDp = 28;     // a finger this close to a knob takes the handle
+constexpr double kSelectTolerance = 8;    // page units around a long press that still find text
 constexpr double kLinkSlopDp =
     6;  // links answer a little outside their area                // a page whose tiles are not ready
 constexpr size_t kTrimEngineBytes = size_t(16) << 20;  // decoded images kept per document under pressure
@@ -159,6 +162,12 @@ struct lpr_canvas {
     std::unique_ptr<Search> search;
     // Links: the one a tap hit (inputMutex), and the last web address tapped for the shell (linkMutex).
     PageLink tapped;
+    bool tappedComment = false;  // inputMutex: the tap was on a comment (in pendingComment once followed)
+    Comment tappedNote;          // inputMutex
+    Comment pendingComment;      // linkMutex: the last tapped comment, for the shell
+    std::unique_ptr<Comments> comments;
+    int markedPage = -1;  // inputMutex: the comment shown on its page
+    Rect markedArea;
     Selection selection;          // inputMutex
     lp_layers* layers = nullptr;  // docMutex; null when the document has none
     std::mutex linkMutex;
@@ -179,10 +188,18 @@ namespace {
 
 void closeDocument(lpr_canvas* c) {
     if (c->search) c->search->stop();
+    if (c->comments) c->comments->stop();
     {
         std::lock_guard<std::mutex> lock(c->inputMutex);
         if (c->selection.text) lp_text_close(c->selection.text);
         c->selection = Selection{};
+        c->markedPage = -1;
+        c->tappedComment = false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(c->linkMutex);
+        c->pendingComment = Comment{};
+        c->pendingUri.clear();
     }
     c->scheduler->setDocument(nullptr, {});
     if (c->layers) lp_layers_close(c->layers);
@@ -637,19 +654,55 @@ bool hitLink(lpr_canvas* c, double sx, double sy) {
                 const Rect r = onPage(pr, f);
                 if (x >= r.x - slop && x <= r.right() + slop && y >= r.y - slop && y <= r.bottom() + slop) {
                     c->tapped = *it;
+                    c->tappedComment = false;
                     return true;
                 }
             }
+    }
+    // Then a note, or markup with something to read (free text shows its text already).
+    std::vector<Comment> notes;
+    for (int i = first; i <= last; ++i) {
+        const Rect& pr = c->layout.page(i);
+        if (!c->scheduler->comments(i, &notes)) continue;
+        for (auto it = notes.rbegin(); it != notes.rend(); ++it) {
+            const bool icon = it->type == "Text" || it->type == "FileAttachment" || it->type == "Sound";
+            if (!icon && (it->type == "FreeText" || (it->contents.empty() && it->replies.empty()))) continue;
+            const Rect r = onPage(pr, it->area);
+            if (x >= r.x - slop && x <= r.right() + slop && y >= r.y - slop && y <= r.bottom() + slop) {
+                c->tappedNote = *it;
+                c->tappedComment = true;
+                return true;
+            }
+        }
     }
     return false;
 }
 
 void followLink(lpr_canvas* c) {
     PageLink l;
+    bool comment;
+    Comment note;
     {
         std::lock_guard<std::mutex> lock(c->inputMutex);
         l = std::move(c->tapped);
         c->tapped = {};
+        comment = c->tappedComment;
+        c->tappedComment = false;
+        if (comment) {
+            note = std::move(c->tappedNote);
+            c->markedPage = note.page;
+            c->markedArea = note.area;
+            c->refreshWanted = true;
+        }
+    }
+    if (comment) {
+        {
+            std::lock_guard<std::mutex> lock(c->linkMutex);
+            c->pendingComment = std::move(note);
+        }
+        if (c->options.wake) c->options.wake(c->options.wake_user);
+        if (c->options.event) c->options.event(c->options.event_user, LPR_EVENT_COMMENT, 0);
+        return;
     }
     if (l.kind == LP_ACTION_GOTO) {
         command(c, [&](Camera& cam) { cam.goToPoint(l.page, l.y); });
@@ -827,6 +880,9 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
         }
         if (c->options.wake) c->options.wake(c->options.wake_user);
     });
+    c->comments = std::make_unique<Comments>([c] {
+        if (c->options.wake) c->options.wake(c->options.wake_user);
+    });
     c->camera.tapLink = [c](double sx, double sy) { return hitLink(c, sx, sy); };
     // Touch slop and fling thresholds scale with the screen density.
     c->camera.flingMinSpeed *= c->options.density;
@@ -951,6 +1007,8 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     lpr_canvas_display display;
     int selPage = -1;
     std::vector<Rect> selRects;
+    int markedPage = -1;
+    Rect markedArea;
     bool animating, touching, refresh, full;
     {
         std::lock_guard<std::mutex> lock(c->inputMutex);
@@ -958,6 +1016,8 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         touching = c->camera.touching();
         cam = c->camera;
         display = c->display;
+        markedPage = c->markedPage;
+        markedArea = c->markedArea;
         if (c->selection.active) {
             selPage = c->selection.page;
             selRects = c->selection.rects;
@@ -1151,6 +1211,16 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         for (const auto& [f, current] : highlights) {
             toScreen(onPage(pr, f), &x, &y, &w, &h);
             c->backend->blendRect(x, y, std::max(1, w), std::max(1, h), current ? kCurrentHit : kHit);
+        }
+        if (i == markedPage) {
+            toScreen(onPage(pr, markedArea), &x, &y, &w, &h);
+            const int e = std::max(1, int(std::lround(2 * c->options.density)));
+            w = std::max(w, 1), h = std::max(h, 1);
+            c->backend->blendRect(x, y, w, h, kMarked);
+            c->backend->fillRect(x - e, y - e, w + 2 * e, e, kMarkedEdge);
+            c->backend->fillRect(x - e, y + h, w + 2 * e, e, kMarkedEdge);
+            c->backend->fillRect(x - e, y, e, h, kMarkedEdge);
+            c->backend->fillRect(x + w, y, e, h, kMarkedEdge);
         }
         if (i == selPage)
             for (const Rect& f : selRects) {
@@ -1607,6 +1677,122 @@ void lpr_canvas_reset_layers(lpr_canvas* c) {
         std::lock_guard<std::mutex> lock(c->docMutex);
         if (!c->layers || lp_layers_apply_config(c->layers, -1) != LP_OK) return;
         c->scheduler->refresh();
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+}
+
+namespace {
+
+// The comment a public index names: the list's, or the last tapped one.
+bool commentAt(lpr_canvas* c, int index, Comment* out) {
+    if (index == LPR_COMMENT_TAPPED) {
+        std::lock_guard<std::mutex> lock(c->linkMutex);
+        if (c->pendingComment.page < 0) return false;
+        *out = c->pendingComment;
+        return true;
+    }
+    return c->comments->get(index, out);
+}
+
+}  // namespace
+
+void lpr_comments_state_init(lpr_comments_state* s) {
+    if (!s) return;
+    std::memset(s, 0, sizeof *s);
+    s->size = sizeof *s;
+}
+
+void lpr_canvas_comments_load(lpr_canvas* c) {
+    if (!c) return;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->doc) return;
+    std::vector<lp_page_box> boxes;
+    for (const PageSpec& p : c->pages) boxes.push_back(p.box);
+    c->comments->start(c->doc, std::move(boxes), c->docGeneration);
+}
+
+void lpr_canvas_comments_state(lpr_canvas* c, lpr_comments_state* out) {
+    if (!c || !out || out->size < sizeof(lpr_comments_state)) return;
+    out->active = c->comments->active() ? 1 : 0;
+    out->done = c->comments->done() ? 1 : 0;
+    out->count = c->comments->count();
+    out->pages_scanned = c->comments->pagesScanned();
+}
+
+void lpr_comment_init(lpr_comment* comment) {
+    if (!comment) return;
+    std::memset(comment, 0, sizeof *comment);
+    comment->size = sizeof *comment;
+    comment->page = -1;
+}
+
+int lpr_canvas_comment(lpr_canvas* c, int index, lpr_comment* out) {
+    if (!c || !out || out->size < sizeof(lpr_comment)) return 0;
+    Comment m;
+    if (!commentAt(c, index, &m)) return 0;
+    out->page = m.page;
+    out->replies = int(m.replies.size());
+    out->has_color = m.hasColor ? 1 : 0;
+    out->color = m.color;
+    copyUtf8(m.type.c_str(), out->type, sizeof out->type);
+    copyUtf8(m.author.c_str(), out->author, sizeof out->author);
+    copyUtf8(m.subject.c_str(), out->subject, sizeof out->subject);
+    copyUtf8(m.date.c_str(), out->date, sizeof out->date);
+    copyUtf8(m.state.c_str(), out->state, sizeof out->state);
+    return 1;
+}
+
+void lpr_comment_reply_init(lpr_comment_reply* reply) {
+    if (!reply) return;
+    std::memset(reply, 0, sizeof *reply);
+    reply->size = sizeof *reply;
+}
+
+int lpr_canvas_comment_reply(lpr_canvas* c, int index, int reply, lpr_comment_reply* out) {
+    if (!c || !out || out->size < sizeof(lpr_comment_reply)) return 0;
+    Comment m;
+    if (!commentAt(c, index, &m) || reply < 0 || size_t(reply) >= m.replies.size()) return 0;
+    copyUtf8(m.replies[size_t(reply)].author.c_str(), out->author, sizeof out->author);
+    copyUtf8(m.replies[size_t(reply)].date.c_str(), out->date, sizeof out->date);
+    return 1;
+}
+
+size_t lpr_canvas_comment_text(lpr_canvas* c, int index, int reply, char* buf, size_t cap) {
+    if (buf && cap > 0) buf[0] = '\0';
+    if (!c) return 0;
+    Comment m;
+    if (!commentAt(c, index, &m)) return 0;
+    const std::string* text = &m.contents;
+    if (reply >= 0) {
+        if (size_t(reply) >= m.replies.size()) return 0;
+        text = &m.replies[size_t(reply)].contents;
+    }
+    if (buf && cap > 0) copyUtf8(text->c_str(), buf, cap);
+    return text->size();
+}
+
+void lpr_canvas_comment_show(lpr_canvas* c, int index) {
+    if (!c) return;
+    Comment m;
+    if (!commentAt(c, index, &m)) return;
+    command(c, [&](Camera& cam) {
+        if (m.page < 0 || m.page >= c->layout.count()) return;
+        c->markedPage = m.page;
+        c->markedArea = m.area;
+        // Continuous: the comment a third of the way down the screen.
+        const double screen = cam.viewHeight() / cam.zoom() / std::max(1.0, c->layout.page(m.page).h);
+        cam.goToPoint(m.page, float(std::max(0.0, m.area.y - screen / 3)));
+        c->refreshWanted = true;
+    });
+}
+
+void lpr_canvas_comment_unmark(lpr_canvas* c) {
+    if (!c) return;
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        if (c->markedPage < 0) return;
+        c->markedPage = -1;
         c->refreshWanted = true;
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);

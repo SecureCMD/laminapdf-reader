@@ -30,10 +30,11 @@ typedef struct lpr_canvas lpr_canvas;
 
 /* Events for the shell, called on the UI thread from within lpr_canvas_touch and the commands. */
 typedef enum lpr_canvas_event {
-    LPR_EVENT_MENU = 1,     /* a tap on the centre of a paged (or e-paper) screen: show or hide the menu    */
-    LPR_EVENT_PAGE = 2,     /* the page read changed; value is the new page, 0-based                        */
-    LPR_EVENT_LINK = 3,     /* a tap on a link to a web address or e-mail: take it with lpr_canvas_take_link  */
-    LPR_EVENT_SELECTION = 4 /* the text selection changed, appeared or went: lpr_canvas_selection        */
+    LPR_EVENT_MENU = 1,      /* a tap on the centre of a paged (or e-paper) screen: show or hide the menu    */
+    LPR_EVENT_PAGE = 2,      /* the page read changed; value is the new page, 0-based                        */
+    LPR_EVENT_LINK = 3,      /* a tap on a link to a web address or e-mail: take it with lpr_canvas_take_link  */
+    LPR_EVENT_SELECTION = 4, /* the text selection changed, appeared or went: lpr_canvas_selection       */
+    LPR_EVENT_COMMENT = 5    /* a tap on a comment on a page: read it as LPR_COMMENT_TAPPED (it is marked) */
 } lpr_canvas_event;
 
 typedef struct lpr_canvas_options {
@@ -154,6 +155,57 @@ int lpr_canvas_layer_row(lpr_canvas* canvas, int row, lpr_layer_row* out);
 void lpr_canvas_set_layer_visible(lpr_canvas* canvas, int layer, int visible);
 /* Back to the document's default visibility. */
 void lpr_canvas_reset_layers(lpr_canvas* canvas);
+
+/* ---- comments (read-only) --------------------------------------------------------------------------- */
+
+/* Comments are the document's notes and markup (highlights, shapes, stamps, free text…), each with the
+   replies made to it; links, form fields and popups are not comments. They are collected on a worker, page
+   by page in order, once asked for (lpr_canvas_comments_load); the list grows while it runs. A tap on a note,
+   or on markup with something to read, marks it and sends LPR_EVENT_COMMENT. */
+#define LPR_COMMENT_TAPPED (-1) /* as an index: the last comment tapped on a page */
+
+typedef struct lpr_comments_state {
+    uint32_t size;
+    int active, done;
+    int count;
+    int pages_scanned;
+} lpr_comments_state;
+
+void lpr_comments_state_init(lpr_comments_state* state);
+void lpr_canvas_comments_load(lpr_canvas* canvas);
+void lpr_canvas_comments_state(lpr_canvas* canvas, lpr_comments_state* out);
+
+typedef struct lpr_comment {
+    uint32_t size;
+    int page; /* 0-based                                                                       */
+    int replies;
+    int has_color;
+    uint32_t color;   /* 0xRRGGBB                                                                      */
+    char type[32];    /* "Text" (a note), "Highlight", "FreeText", "Ink", …                            */
+    char author[128]; /* strings UTF-8, cut at a character; "" when not given                          */
+    char subject[128];
+    char date[24];  /* "2024-01-31 12:00" (as written in the file when it cannot be read)            */
+    char state[32]; /* the last review state set by a reply: "Accepted", "Completed", …; "" if none  */
+} lpr_comment;
+
+void lpr_comment_init(lpr_comment* comment);
+/* Returns 1 when the comment exists. */
+int lpr_canvas_comment(lpr_canvas* canvas, int index, lpr_comment* out);
+
+typedef struct lpr_comment_reply {
+    uint32_t size;
+    char author[128];
+    char date[24];
+} lpr_comment_reply;
+
+void lpr_comment_reply_init(lpr_comment_reply* reply);
+int lpr_canvas_comment_reply(lpr_canvas* canvas, int index, int reply, lpr_comment_reply* out);
+/* The text of a comment (reply -1) or of one of its replies (UTF-8, NUL-terminated, cut to cap at a
+   character). Returns the bytes it needs without the NUL. */
+size_t lpr_canvas_comment_text(lpr_canvas* canvas, int index, int reply, char* buf, size_t cap);
+/* Goes to a comment and marks it on its page; the mark stays until lpr_canvas_comment_unmark. */
+void lpr_canvas_comment_show(lpr_canvas* canvas, int index);
+void lpr_canvas_comment_unmark(lpr_canvas* canvas);
 
 /* ---- search (any thread) --------------------------------------------------------------------------- */
 
