@@ -32,7 +32,7 @@ typedef enum lpr_status {
 
 /* Version of the core, e.g. "0.0.1". */
 const char* lpr_version_string(void);
-/* Version of the engine the core was built with, e.g. "0.4.0". */
+/* Version of the engine the core was built with, e.g. "0.5.0". */
 const char* lpr_engine_version_string(void);
 
 /* ---- core ------------------------------------------------------------------------------------------ */
