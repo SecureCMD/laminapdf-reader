@@ -215,6 +215,16 @@ fun EpaperSettings(settings: ReaderSettings, onClose: () -> Unit) {
             Setting(stringResource(R.string.text_darkness), stringResource(R.string.text_darkness_hint)) {
                 Choices(listOf("0", "1", "2", "3"), listOf(0, 1, 2, 3), settings.textDarkness) { settings.textDarkness = it }
             }
+            Setting(
+                stringResource(R.string.color_panel),
+                stringResource(if (Epaper.colorDetected) R.string.color_panel_detected else R.string.color_panel_hint),
+            ) {
+                Choices(
+                    listOf(stringResource(R.string.mode_auto), stringResource(R.string.on), stringResource(R.string.off)),
+                    listOf(ReaderSettings.MODE_AUTO, ReaderSettings.MODE_ON, ReaderSettings.MODE_OFF),
+                    settings.colorPanelMode,
+                ) { settings.colorPanelMode = it }
+            }
             Setting(stringResource(R.string.pages), null) {
                 Choices(
                     listOf(stringResource(R.string.one_at_a_time), stringResource(R.string.continuous)),

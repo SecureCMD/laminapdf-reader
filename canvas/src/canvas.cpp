@@ -126,6 +126,7 @@ struct lpr_canvas {
     // Compositor: the page look the view draws with.
     bool renderNight = false;
     uint32_t renderPaper = 0xFFFFFF;
+    bool renderPanel = false;
     std::atomic<bool> viewRecreate{false};
 
     // Document, pages and layout change only when a document is opened, under docMutex; the compositor holds
@@ -1094,9 +1095,11 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
 
     // The view follows the layout and the way pages are drawn.
     const uint32_t paper = display.paper ? display.paper & 0xFFFFFFu : 0xFFFFFFu;
-    if ((display.night != 0) != c->renderNight || paper != c->renderPaper) {
+    if ((display.night != 0) != c->renderNight || paper != c->renderPaper ||
+        (display.color_panel != 0) != c->renderPanel) {
         c->renderNight = display.night != 0;
         c->renderPaper = paper;
+        c->renderPanel = display.color_panel != 0;
         c->viewRenderDirty = true;
     }
     if (c->view && c->viewLayoutDirty) {
@@ -1114,7 +1117,11 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         lp_render_params_init(&rp);
         rp.background = 0xFFFFFFFFu;
         rp.layers = c->layersChanged ? c->layers : nullptr;
-        rp.look = c->renderNight ? LP_LOOK_NIGHT : 0;
+        rp.look =
+            (c->renderNight ? uint32_t(LP_LOOK_NIGHT) : 0u) | (c->renderPanel ? uint32_t(LP_LOOK_COLOR_PANEL) : 0u);
+        // Tiles come at steps of scale and are resampled to the screen, which would smear a dither into
+        // in-between colours: every level kept, the panel quantizes on its own.
+        if (c->renderPanel) rp.levels = 256;
         rp.paper = c->renderPaper;
         lp_view_set_render(c->view, &rp);
         c->viewRenderDirty = false;

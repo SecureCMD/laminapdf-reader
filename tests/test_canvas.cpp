@@ -497,6 +497,44 @@ TEST_CASE("night and sepia pages: the engine draws them, the sheet under the til
     std::filesystem::remove(path);
 }
 
+TEST_CASE("colour panel: the engine strengthens the colours, and switching it off brings them back") {
+    const std::string path =
+        writeTemp("lpr_canvas_panel.pdf", lpr::test::makePdf(1, "Panel", 612, 792, "0.55 0.3 0.7 rg 0 0 612 792 re f"));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    // How far apart the channels are: the colour's strength.
+    auto spread = [](uint32_t p) {
+        const int a = int(p & 0xFF), b = int(p >> 8 & 0xFF), c = int(p >> 16 & 0xFF);
+        return std::max({a, b, c}) - std::min({a, b, c});
+    };
+    auto every = [&](auto pred) {
+        bool any = false;
+        for (auto& [id, tex] : f.rec->textures) {
+            if (!pred(tex.centre)) return false;
+            any = true;
+        }
+        return any;
+    };
+    const int file = 179 - 77;
+    CHECK(every([&](uint32_t p) { return std::abs(spread(p) - file) <= 3; }));
+
+    lpr_canvas_display d;
+    lpr_canvas_display_init(&d);
+    d.color_panel = 1;
+    lpr_canvas_set_display(f.canvas, &d);
+    f.settle(t);
+    CHECK(every([&](uint32_t p) { return spread(p) > file + 10; }));
+
+    d.color_panel = 0;
+    lpr_canvas_set_display(f.canvas, &d);
+    f.settle(t);
+    CHECK(every([&](uint32_t p) { return std::abs(spread(p) - file) <= 3; }));
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("memory pressure frees what the screen does not show, and the screen comes back") {
     const std::string path =
         writeTemp("lpr_canvas_trim.pdf", lpr::test::makePdf(60, "Trim", 612, 792, "0 g 72 72 200 200 re f"));

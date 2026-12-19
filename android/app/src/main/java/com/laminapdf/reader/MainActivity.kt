@@ -207,7 +207,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
         page = canvas.currentPage
     }
     val dark = isSystemInDarkTheme() && !epaper
-    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view, dark, settings.pageLook) {
+    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view, dark, settings.pageLook, settings.colorPanel) {
         canvas.setDisplay(
             epaper = epaper,
             fullRefreshEvery = settings.fullRefreshEvery,
@@ -219,6 +219,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
             // Pages take a look only when the reader asks for it, never from the theme; not on e-paper.
             night = !epaper && settings.pageLook == ReaderSettings.LOOK_NIGHT,
             paper = if (!epaper && settings.pageLook == ReaderSettings.LOOK_SEPIA) ReaderSettings.SEPIA_PAPER else 0,
+            colorPanel = epaper && settings.colorPanel,
         )
         canvas.setPaged(epaper && settings.paged)
         canvas.setTapTurns(settings.turnWith != ReaderSettings.TURN_KEYS)
