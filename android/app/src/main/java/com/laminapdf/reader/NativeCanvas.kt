@@ -81,6 +81,19 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         if (handle == 0L) null else nativeSelectionText(handle)?.let { String(it, Charsets.UTF_8) }
     }
 
+    /** The document's layer panel; empty when it has no layers. */
+    fun layerRows(): List<LayerRow> = synchronized(life) {
+        if (handle == 0L) return emptyList()
+        val v = IntArray(4)
+        (0 until nativeLayerRows(handle)).mapNotNull { i ->
+            nativeLayerRow(handle, i, v)?.let { LayerRow(i, v[0], v[1], v[2] != 0, v[3] != 0, String(it, Charsets.UTF_8)) }
+        }
+    }
+
+    fun setLayer(layer: Int, visible: Boolean) = synchronized(life) { if (handle != 0L) nativeSetLayer(handle, layer, visible) }
+
+    fun resetLayers() = synchronized(life) { if (handle != 0L) nativeResetLayers(handle) }
+
     /** Searches the document from the page being read; the matches come while it runs ([searchState]). */
     fun search(query: String, matchCase: Boolean, wholeWords: Boolean, ignoreAccents: Boolean) = synchronized(life) {
         if (handle != 0L) nativeSearch(handle, query.toByteArray(Charsets.UTF_8), matchCase, wholeWords, ignoreAccents)
@@ -223,6 +236,10 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private external fun nativeGoTo(handle: Long, page: Int, y: Float)
     private external fun nativeOutline(handle: Long): Long
     private external fun nativeTakeLink(handle: Long): ByteArray?
+    private external fun nativeLayerRows(handle: Long): Int
+    private external fun nativeLayerRow(handle: Long, row: Int, out: IntArray): ByteArray?
+    private external fun nativeSetLayer(handle: Long, layer: Int, visible: Boolean)
+    private external fun nativeResetLayers(handle: Long)
     private external fun nativeSelectAt(handle: Long, x: Float, y: Float): Boolean
     private external fun nativeSelectClear(handle: Long)
     private external fun nativeSelection(handle: Long, out: FloatArray)
@@ -305,3 +322,6 @@ data class SearchMatch(val index: Int, val page: Int, val before: String, val ma
 
 /** The text selection; [bounds] in pixels of the view (may lie off screen). */
 data class Selection(val active: Boolean, val page: Int, val dragging: Boolean, val bounds: RectF)
+
+/** A row of the layer panel: a layer, or a label when [layer] is -1. */
+data class LayerRow(val row: Int, val layer: Int, val depth: Int, val visible: Boolean, val locked: Boolean, val name: String)

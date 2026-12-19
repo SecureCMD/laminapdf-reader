@@ -180,6 +180,8 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     val tree = remember(outline) { OutlineTree(outline.items) }
     var contents by remember { mutableStateOf(false) }
     var section by remember { mutableIntStateOf(-1) }
+    var hasLayers by remember { mutableStateOf(false) }
+    var layers by remember { mutableStateOf(false) }
     val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
 
     // Display settings go to the canvas whenever they change.
@@ -210,6 +212,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         pageCount = canvas.pageCount
         page = canvas.currentPage
         if (status == NativeCanvas.STATUS_OK) outline = withContext(Dispatchers.IO) { canvas.outline() }
+        hasLayers = status == NativeCanvas.STATUS_OK && canvas.layerRows().isNotEmpty()
         android.util.Log.i("LaminaReader", "open $uri: status $status, $pageCount pages, e-paper $epaper")
     }
     LaunchedEffect(outline, contents) {
@@ -307,6 +310,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         canvas.onLink = { link = canvas.takeLink() }
         onDispose { canvas.onLink = null }
     }
+    if (!epaper && layers) LayersDialog(canvas, onClose = { layers = false })
     link?.let { uri ->
         AlertDialog(
             onDismissRequest = { link = null },
@@ -324,6 +328,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     BackHandler {
         when {
             search.open -> { search.close(); if (epaper) canvas.refresh(full = true) }
+            layers -> { layers = false; if (epaper) { menu = false; canvas.refresh(full = true) } }
             epaperSettings -> { epaperSettings = false; canvas.refresh(full = true) }
             contents && (epaper || !wide) -> { contents = false; if (epaper) canvas.refresh(full = true) }
             menu -> closeMenu()
@@ -338,6 +343,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 onBack = onClose,
                 onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
                 onSearch = { if (search.open) search.close() else search.open = true },
+                onLayers = if (hasLayers) ({ layers = true }) else null,
                 settings = settings,
             )
         }
@@ -384,6 +390,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                         onSettings = { epaperSettings = true },
                         onContents = if (outline.items.isNotEmpty()) ({ contents = true }) else null,
                         onSearch = { search.open = true; closeMenu() },
+                        onLayers = if (hasLayers) ({ layers = true }) else null,
                     )
                 }
                 if (BuildConfig.DEBUG && !menu && !contents) {
@@ -394,6 +401,9 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 }
                 if (epaper && contents) {
                     EpaperContents(tree, section, ::pick, onClose = { contents = false; canvas.refresh(full = true) })
+                }
+                if (epaper && layers) {
+                    EpaperLayers(canvas, onClose = { layers = false; menu = false; canvas.refresh(full = true) })
                 }
                 if (epaperSettings) {
                     EpaperSettings(settings, onClose = { epaperSettings = false; menu = false; canvas.refresh(full = true) })
@@ -410,6 +420,7 @@ private fun ViewerTopBar(
     onBack: () -> Unit,
     onContents: (() -> Unit)?,
     onSearch: () -> Unit,
+    onLayers: (() -> Unit)?,
     settings: ReaderSettings,
 ) {
     Row(
@@ -427,13 +438,13 @@ private fun ViewerTopBar(
         )
         if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
         TextButton(onClick = onSearch) { Text(stringResource(R.string.search), fontSize = 16.sp) }
-        ViewMenu(settings)
+        ViewMenu(settings, onLayers)
     }
 }
 
 /** How pages are laid out: one or two pages, down or across, and the reading direction. */
 @Composable
-private fun ViewMenu(settings: ReaderSettings) {
+private fun ViewMenu(settings: ReaderSettings, onLayers: (() -> Unit)?) {
     var open by remember { mutableStateOf(false) }
     Box {
         TextButton(onClick = { open = true }) { Text(stringResource(R.string.view), fontSize = 16.sp) }
@@ -456,6 +467,16 @@ private fun ViewMenu(settings: ReaderSettings) {
             item(R.string.scroll_across, settings.horizontal) { settings.horizontal = true }
             HorizontalDivider()
             item(R.string.right_to_left, settings.rightToLeft) { settings.rightToLeft = !settings.rightToLeft }
+            if (onLayers != null) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("     " + stringResource(R.string.layers) + "…", fontSize = 16.sp) },
+                    onClick = {
+                        open = false
+                        onLayers()
+                    },
+                )
+            }
         }
     }
 }

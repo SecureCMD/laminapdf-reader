@@ -67,4 +67,7 @@
     <string name="open_link">Open this link?</string>
     <string name="open">Open</string>
     <string name="cancel">Cancel</string>
+    <string name="layers">Layers</string>
+    <string name="reset">Reset</string>
+    <string name="unnamed_layer">Unnamed layer</string>
 </resources>

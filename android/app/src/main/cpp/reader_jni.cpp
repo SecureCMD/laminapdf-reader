@@ -373,6 +373,30 @@ JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSelect
     return bytes(env, text.data(), text.size());
 }
 
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeLayerRows(JNIEnv*, jobject, jlong h) {
+    return lpr_canvas_layer_rows(bridge(h)->canvas);
+}
+
+// out: layer, depth, visible, locked; returns the name, or null when the row does not exist.
+JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeLayerRow(JNIEnv* env, jobject, jlong h,
+                                                                                   jint row, jintArray out) {
+    lpr_layer_row r;
+    lpr_layer_row_init(&r);
+    if (!lpr_canvas_layer_row(bridge(h)->canvas, row, &r)) return nullptr;
+    const jint v[4] = {r.layer, r.depth, r.visible, r.locked};
+    env->SetIntArrayRegion(out, 0, 4, v);
+    return bytes(env, r.name, std::strlen(r.name));
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetLayer(JNIEnv*, jobject, jlong h, jint layer,
+                                                                             jboolean visible) {
+    lpr_canvas_set_layer_visible(bridge(h)->canvas, layer, visible ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeResetLayers(JNIEnv*, jobject, jlong h) {
+    lpr_canvas_reset_layers(bridge(h)->canvas);
+}
+
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearch(JNIEnv* env, jobject, jlong h,
                                                                            jbyteArray query, jboolean matchCase,
                                                                            jboolean wholeWords, jboolean accents) {
