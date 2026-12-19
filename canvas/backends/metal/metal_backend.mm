@@ -47,6 +47,14 @@ vertex VOut quad_vertex(uint vid [[vertex_id]], constant Quad& q [[buffer(0)]]) 
     return o;
 }
 
+vertex VOut tri_vertex(uint vid [[vertex_id]], const device float2* xy [[buffer(1)]], constant Quad& q [[buffer(0)]]) {
+    const float2 p = xy[vid];
+    VOut o;
+    o.position = float4(p.x / q.view.x * 2.0 - 1.0, 1.0 - p.y / q.view.y * 2.0, 0.0, 1.0);
+    o.uv = float2(0.0);
+    return o;
+}
+
 fragment float4 solid_fragment(VOut in [[stage_in]], constant Quad& q [[buffer(0)]]) {
     return q.color;
 }
@@ -82,15 +90,17 @@ public:
         id<MTLLibrary> library = [device_ newLibraryWithSource:kShaders options:nil error:&error];
         if (!library || !queue_) return false;
         solid_ = pipeline(library, @"solid_fragment");
-        blended_ = pipeline(library, @"solid_fragment", true);
+        blended_ = pipeline(library, @"solid_fragment", Blend::Over);
         textured_ = pipeline(library, @"texture_fragment");
+        triangles_ = pipeline(library, @"solid_fragment", Blend::Over, @"tri_vertex");
+        darkest_ = pipeline(library, @"solid_fragment", Blend::Min, @"tri_vertex");
         MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
         sd.minFilter = MTLSamplerMinMagFilterLinear;
         sd.magFilter = MTLSamplerMinMagFilterLinear;
         sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
         sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
         sampler_ = [device_ newSamplerStateWithDescriptor:sd];
-        return solid_ && blended_ && textured_ && sampler_;
+        return solid_ && blended_ && textured_ && triangles_ && darkest_ && sampler_;
     }
 
     uint32_t createTexture(int w, int h, const void* pixels) override {
@@ -160,6 +170,28 @@ public:
         draw(q);
     }
 
+    void drawTriangles(const float* xy, int vertices, uint32_t argb, bool darken) override {
+        if (!encoder_ || !xy || vertices < 3) return;
+        use(darken ? darkest_ : triangles_);
+        const float a = channel(argb, 24);
+        Quad q = quad(0, 0, 1, 1);
+        q.color[0] = channel(argb, 16) * a;
+        q.color[1] = channel(argb, 8) * a;
+        q.color[2] = channel(argb, 0) * a;
+        q.color[3] = a;
+        const NSUInteger bytes = sizeof(float) * 2 * NSUInteger(vertices);
+        if (bytes <= 4096) {
+            [encoder_ setVertexBytes:xy length:bytes atIndex:1];
+        } else {
+            id<MTLBuffer> b = [device_ newBufferWithBytes:xy length:bytes options:MTLResourceStorageModeShared];
+            if (!b) return;
+            [encoder_ setVertexBuffer:b offset:0 atIndex:1];
+        }
+        [encoder_ setVertexBytes:&q length:sizeof q atIndex:0];
+        [encoder_ setFragmentBytes:&q length:sizeof q atIndex:0];
+        [encoder_ drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:NSUInteger(vertices)];
+    }
+
     void drawTexture(uint32_t t, int x, int y, int w, int h) override {
         if (!encoder_) return;
         auto it = textures_.find(t);
@@ -188,12 +220,19 @@ public:
 private:
     static float channel(uint32_t argb, int shift) { return float((argb >> shift) & 0xFF) / 255.f; }
 
-    id<MTLRenderPipelineState> pipeline(id<MTLLibrary> library, NSString* fragment, bool blend = false) {
+    enum class Blend { None, Over, Min };
+
+    id<MTLRenderPipelineState> pipeline(id<MTLLibrary> library, NSString* fragment, Blend blend = Blend::None,
+                                        NSString* vertex = @"quad_vertex") {
         MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
-        pd.vertexFunction = [library newFunctionWithName:@"quad_vertex"];
+        pd.vertexFunction = [library newFunctionWithName:vertex];
         pd.fragmentFunction = [library newFunctionWithName:fragment];
         pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-        if (blend) {  // premultiplied colour over the frame
+        if (blend == Blend::Min) {  // each channel the darker of the colour and the frame
+            pd.colorAttachments[0].blendingEnabled = YES;
+            pd.colorAttachments[0].rgbBlendOperation = MTLBlendOperationMin;
+            pd.colorAttachments[0].alphaBlendOperation = MTLBlendOperationMin;
+        } else if (blend == Blend::Over) {  // premultiplied colour over the frame
             pd.colorAttachments[0].blendingEnabled = YES;
             pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
             pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
@@ -232,7 +271,8 @@ private:
     CAMetalLayer* layer_;
     id<MTLDevice> device_ = nil;
     id<MTLCommandQueue> queue_ = nil;
-    id<MTLRenderPipelineState> solid_ = nil, blended_ = nil, textured_ = nil, current_ = nil;
+    id<MTLRenderPipelineState> solid_ = nil, blended_ = nil, textured_ = nil, triangles_ = nil, darkest_ = nil;
+    id<MTLRenderPipelineState> current_ = nil;
     id<MTLSamplerState> sampler_ = nil;
     id<CAMetalDrawable> drawable_ = nil;
     id<MTLCommandBuffer> commands_ = nil;

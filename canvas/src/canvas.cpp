@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
@@ -28,6 +29,7 @@
 #include "canvas_internal.h"
 #include "comments.h"
 #include "core_internal.h"
+#include "ink.h"
 #include "layout.h"
 #include "page_units.h"
 #include "pages.h"
@@ -110,6 +112,32 @@ struct Selection {
     double grabDx = 0, grabDy = 0;  // from the end of the line a handle was taken by to the finger
 };
 
+// A stroke of ink: its points in page units (the annotation's own space), and its /NM while it is in the
+// document (empty once removed).
+struct InkRecord {
+    int page = -1;
+    lpr_tool tool = LPR_TOOL_PEN;
+    lpr_ink_style style{};
+    std::vector<InkPoint> points;
+    std::string id;
+    bool told = false;  // the view has been updated since the edit: drawn on top until the screen is complete
+};
+
+// One step of undo: a stroke added, or one removed.
+struct InkEdit {
+    bool added = true;
+    std::shared_ptr<InkRecord> ink;
+};
+
+// The stroke under the stylus (page units), or the eraser's last point.
+struct InkLive {
+    bool active = false, erasing = false;
+    lpr_tool tool = LPR_TOOL_PEN;
+    lpr_ink_style style{};
+    InkRecord stroke;
+    double lastX = 0, lastY = 0;  // screen pixels of the last sample kept
+};
+
 struct lpr_canvas {
     lpr_core* core = nullptr;
     lpr_canvas_options options{};
@@ -184,6 +212,23 @@ struct lpr_canvas {
     bool layersChanged = false;
     std::mutex linkMutex;
     std::string pendingUri;
+
+    // Ink. inputMutex: the tool and the stroke being drawn. docMutex: the edits (made on the UI thread with
+    // docMutex held), undo and redo, the strokes drawn over their page until it is drawn again with them, and
+    // the tiles of edited pages, kept over the new ones until those cover the screen (no flash of a preview).
+    lpr_tool tool = LPR_TOOL_NONE;
+    lpr_ink_style inkStyle{};
+    InkLive live;
+    std::vector<std::shared_ptr<InkRecord>> inkShown;
+    std::unordered_map<std::string, std::shared_ptr<InkRecord>> inks;  // strokes of this session, by /NM
+    std::vector<InkEdit> undo, redo;
+    std::vector<int> editedPages;  // edited since the last frame: the frame keeps their tiles in 'edited'
+    std::vector<GpuTile> edited;   // compositor thread
+    bool readOnly = false;
+    // The ink annotations of one page, for the eraser: reloaded when the page's generation changes.
+    int inkPage = -1;
+    uint64_t inkPageGeneration = 0;
+    std::vector<std::pair<std::string, Rect>> inkPageAnnots;  // /NM and rectangle in page units
 };
 
 struct lpr_outline {
@@ -207,7 +252,16 @@ void closeDocument(lpr_canvas* c) {
         c->selection = Selection{};
         c->markedPage = -1;
         c->tappedComment = false;
+        c->live = InkLive{};
     }
+    c->inkShown.clear();
+    c->editedPages.clear();
+    c->inks.clear();
+    c->undo.clear();
+    c->redo.clear();
+    c->readOnly = false;
+    c->inkPage = -1;
+    c->inkPageAnnots.clear();
     {
         std::lock_guard<std::mutex> lock(c->linkMutex);
         c->pendingComment = Comment{};
@@ -294,9 +348,11 @@ void destroyTextures(lpr_canvas* c) {
     if (c->backend) {
         for (auto& [id, t] : c->gpu) c->backend->destroyTexture(t.texture);
         for (GpuTile& t : c->stale) c->backend->destroyTexture(t.texture);
+        for (GpuTile& t : c->edited) c->backend->destroyTexture(t.texture);
     }
     c->gpu.clear();
     c->stale.clear();
+    c->edited.clear();
     c->gpuBytes = 0;
 }
 
@@ -411,6 +467,12 @@ void command(lpr_canvas* c, F&& f) {
     if (after != before && c->options.event) c->options.event(c->options.event_user, LPR_EVENT_PAGE, after);
 }
 
+}  // namespace
+
+namespace {
+// Ink on screen (defined with the ink commands below).
+void keepEditedTiles(lpr_canvas* c, int page);
+void drawInk(lpr_canvas* c, const InkRecord& r, const Rect& view, double z, bool night, uint32_t paper);
 }  // namespace
 
 extern "C" {
@@ -1010,6 +1072,7 @@ void lpr_canvas_gpu_detach(lpr_canvas* c, int contextLost) {
         c->backend->contextLost();
         c->gpu.clear();
         c->stale.clear();
+        c->edited.clear();
         c->gpuBytes = 0;
     } else {
         destroyTextures(c);
@@ -1075,6 +1138,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     int markedPage = -1;
     Rect markedArea;
     bool animating, touching, refresh, full;
+    InkRecord live;  // the stroke being drawn, if any
     {
         std::lock_guard<std::mutex> lock(c->inputMutex);
         animating = c->camera.advance(seconds(frameTimeNs));
@@ -1089,6 +1153,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         }
         refresh = c->refreshWanted;
         full = c->fullWanted;
+        if (c->live.active && !c->live.erasing) live = c->live.stroke;
     }
     const bool epaper = display.epaper != 0;
     const bool still = !animating && !touching;
@@ -1135,6 +1200,10 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         for (auto& [id, t] : c->gpu) c->gpuBytes -= t.bytes;
         c->gpu.clear();
     }
+
+    // Pages edited since the last frame: their tiles stay over the new ones until those cover the screen.
+    for (int page : c->editedPages) keepEditedTiles(c, page);
+    c->editedPages.clear();
 
     const Rect view = cam.visible();
     const double z = cam.zoom();
@@ -1188,6 +1257,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         }
         lp_view_update(c->view, &vp);
     }
+    for (auto& r : c->inkShown) r->told = true;  // the view knows of these edits now
     takeEvicted(c);
     bool more = false;
     size_t uploaded = uploadTiles(c, kUploadBudgetMs, &more);
@@ -1215,6 +1285,14 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
             readList();
             complete = (state & LP_VIEW_COMPLETE) != 0;
         }
+    }
+    if (complete) {
+        // The pages are drawn with every edit the view was told of.
+        if (c->backend)
+            for (GpuTile& t : c->edited) c->backend->destroyTexture(t.texture);
+        c->edited.clear();
+        c->inkShown.erase(std::remove_if(c->inkShown.begin(), c->inkShown.end(), [](auto& r) { return r->told; }),
+                          c->inkShown.end());
     }
     if (complete && !c->stale.empty()) {
         if (c->backend)
@@ -1347,6 +1425,15 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
             toScreen(Rect{d.x, d.y, d.width, d.height}, &x, &y, &w, &h);
             c->backend->drawTexture(it->second.texture, x, y, w, h);
         }
+        // Edited pages as they were, over their new tiles until those are complete; then the strokes the pages
+        // are not drawn with yet, and the one being drawn.
+        for (const GpuTile& t : c->edited) {
+            if (!shown(t)) continue;
+            toScreen(t.area, &x, &y, &w, &h);
+            c->backend->drawTexture(t.texture, x, y, w, h);
+        }
+        for (const auto& r : c->inkShown) drawInk(c, *r, view, z, c->renderNight, c->renderPaper);
+        if (!live.points.empty()) drawInk(c, live, view, z, c->renderNight, c->renderPaper);
     }
     for (int i = first; i <= last && present && c->backend; ++i) {
         const Rect& pr = c->layout.page(i);
@@ -1907,4 +1994,392 @@ void lpr_canvas_comment_unmark(lpr_canvas* c) {
         c->refreshWanted = true;
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
+}
+
+// ---- ink ---------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr double kPenLightest = 0.35;  // the pen's width without pressure, as a share of its full width
+constexpr double kInkStepPx = 0.75;    // samples closer than this to the last one kept are dropped
+constexpr double kEraserDp = 10;       // the eraser's radius
+
+float channel01(uint32_t rgb, int shift) {
+    return float((rgb >> shift) & 0xFF) / 255.f;
+}
+
+// inputMutex held. The page under a point of the screen and the point in its units; -1 off the pages.
+int pageUnder(lpr_canvas* c, double sx, double sy, double* px, double* py) {
+    const Camera& cam = c->camera;
+    if (c->layout.count() == 0 || c->pages.size() != size_t(c->layout.count())) return -1;
+    const double x = cam.x() + sx / cam.zoom(), y = cam.y() + sy / cam.zoom();
+    int first = 0, last = -1;
+    c->layout.pagesIn({x - 0.5, y - 0.5, 1, 1}, &first, &last);
+    for (int i = first; i <= last; ++i) {
+        const Rect& r = c->layout.page(i);
+        if (x < r.x || x > r.right() || y < r.y || y > r.bottom()) continue;
+        pagePoint(c->pages[size_t(i)].box, (x - r.x) / r.w, (y - r.y) / r.h, px, py);
+        return i;
+    }
+    return -1;
+}
+
+// Page units per layout unit of a page.
+double unitsPerLayout(const lpr_canvas* c, int page) {
+    return c->pages[size_t(page)].width / std::max(1e-9, c->layout.page(page).w);
+}
+
+// The colour a stroke is shown in before its page is drawn again: as the engine's look draws it.
+uint32_t lookedColour(uint32_t rgb, bool night, uint32_t paper) {
+    float r = channel01(rgb, 16), g = channel01(rgb, 8), b = channel01(rgb, 0);
+    if (night) {  // lightness inverted, hue and saturation kept (HSL)
+        const float mx = std::max({r, g, b}), mn = std::min({r, g, b}), l = (mx + mn) / 2;
+        const float nl = 1 - l, shift = nl - l;
+        r = std::clamp(r + shift, 0.f, 1.f), g = std::clamp(g + shift, 0.f, 1.f), b = std::clamp(b + shift, 0.f, 1.f);
+    } else {
+        r *= channel01(paper, 16), g *= channel01(paper, 8), b *= channel01(paper, 0);
+    }
+    auto byte = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.f, 1.f) * 255)); };
+    return byte(r) << 16 | byte(g) << 8 | byte(b);
+}
+
+// Compositor. A stroke over its page on screen.
+void drawInk(lpr_canvas* c, const InkRecord& r, const Rect& view, double z, bool night, uint32_t paper) {
+    if (!c->backend || r.page < 0 || r.page >= c->layout.count() || r.points.empty()) return;
+    const Rect& pr = c->layout.page(r.page);
+    const PageSpec& spec = c->pages[size_t(r.page)];
+    const double scale = z / unitsPerLayout(c, r.page);  // page units -> pixels
+    std::vector<InkPoint> px;
+    px.reserve(r.points.size());
+    for (const InkPoint& p : r.points) {
+        double u, v;
+        pageFraction(spec.box, p.x, p.y, &u, &v);
+        px.push_back({(pr.x + u * pr.w - view.x) * z, (pr.y + v * pr.h - view.y) * z, std::max(1.0, p.w * scale)});
+    }
+    std::vector<float> tri;
+    strokeTriangles(px, &tri);
+    const int n = int(tri.size() / 2);
+    const uint32_t rgb = lookedColour(r.style.color, night, paper);
+    const float opacity = std::clamp(r.style.opacity, 0.f, 1.f);
+    if (r.tool == LPR_TOOL_HIGHLIGHTER && !night) {
+        // Multiplied over paper: white goes to the colour by the opacity, darker stays (min of the two).
+        auto mix = [&](int shift) {
+            return uint32_t(std::lround(255 - opacity * (255 - float((rgb >> shift) & 0xFF)))) << shift;
+        };
+        c->backend->drawTriangles(tri.data(), n, 0xFF000000u | mix(16) | mix(8) | mix(0), true);
+    } else {
+        c->backend->drawTriangles(tri.data(), n, uint32_t(std::lround(opacity * 255)) << 24 | rgb, false);
+    }
+}
+
+// Compositor, docMutex held: the tiles of a page edited since the last frame are kept over the new ones.
+void keepEditedTiles(lpr_canvas* c, int page) {
+    for (auto it = c->gpu.begin(); it != c->gpu.end();) {
+        if (it->second.page != page) {
+            ++it;
+            continue;
+        }
+        c->edited.push_back(it->second);
+        c->gpuBytes -= it->second.bytes;
+        it = c->gpu.erase(it);
+    }
+}
+
+int editError(lpr_canvas* c, lp_status s) {
+    if (s == LP_OK) return 0;
+    if (s == LP_ERR_READ_ONLY) {
+        c->readOnly = true;
+        return LPR_EDIT_ERROR_READ_ONLY;
+    }
+    return LPR_EDIT_ERROR_FAILED;
+}
+
+// docMutex held. Puts a stroke in the document as an ink annotation.
+lp_status addInk(lpr_canvas* c, const std::shared_ptr<InkRecord>& r) {
+    if (!c->doc || r->page < 0 || r->page >= int(c->pages.size()) || r->points.empty()) return LP_ERR_ARGUMENT;
+    std::vector<float> xy, widths;
+    xy.reserve(r->points.size() * 2);
+    widths.reserve(r->points.size());
+    for (const InkPoint& p : r->points) {
+        xy.push_back(float(p.x));
+        xy.push_back(float(p.y));
+        widths.push_back(float(p.w));
+    }
+    lp_ink_stroke stroke{xy.data(), r->tool == LPR_TOOL_PEN ? widths.data() : nullptr, int(r->points.size())};
+    lp_ink_style st;
+    lp_ink_style_init(&st);
+    st.color[0] = channel01(r->style.color, 16);
+    st.color[1] = channel01(r->style.color, 8);
+    st.color[2] = channel01(r->style.color, 0);
+    st.width = r->style.width;
+    st.opacity = std::clamp(r->style.opacity, 0.f, 1.f);
+    st.blend = r->tool == LPR_TOOL_HIGHLIGHTER ? LP_INK_MULTIPLY : LP_INK_NORMAL;
+    char id[LP_ANNOT_ID_MAX] = {};
+    const lp_status s = lp_document_add_ink(c->doc, r->page, &stroke, 1, &st, id, sizeof id);
+    if (s != LP_OK) return s;
+    r->id = id;
+    r->told = false;
+    c->inks[r->id] = r;
+    c->inkShown.push_back(r);
+    c->editedPages.push_back(r->page);
+    return LP_OK;
+}
+
+// docMutex held. Takes an annotation out of the document.
+lp_status removeAnnot(lpr_canvas* c, int page, const std::string& id) {
+    if (!c->doc || id.empty()) return LP_ERR_ARGUMENT;
+    const lp_status s = lp_document_delete_annot(c->doc, page, id.c_str());
+    if (s != LP_OK) return s;
+    auto it = c->inks.find(id);
+    if (it != c->inks.end()) {
+        std::shared_ptr<InkRecord> r = it->second;
+        c->inks.erase(it);
+        r->id.clear();
+        c->inkShown.erase(std::remove(c->inkShown.begin(), c->inkShown.end(), r), c->inkShown.end());
+    }
+    c->editedPages.push_back(page);
+    return LP_OK;
+}
+
+// docMutex held. Removes the ink under a point (page units, radius in page units). Strokes of this session are
+// hit along their outline and can be undone; older ones by their rectangle, and not brought back by undo
+// (their points cannot be read back yet).
+int eraseAt(lpr_canvas* c, int page, double x, double y, double radius, bool* changed) {
+    if (!c->doc) return 0;
+    const uint64_t generation = lp_document_page_generation(c->doc, page);
+    if (page != c->inkPage || generation != c->inkPageGeneration) {
+        c->inkPage = page;
+        c->inkPageGeneration = generation;
+        c->inkPageAnnots.clear();
+        lp_load_options lo;
+        lp_load_options_init(&lo);
+        lp_page* p = nullptr;
+        lp_annots* annots = nullptr;
+        if (lp_page_load(c->doc, page, &lo, &p) == LP_OK && lp_page_annots(p, &annots) == LP_OK) {
+            for (int i = 0; i < lp_annots_count(annots); ++i) {
+                lp_annot a;
+                lp_annot_init(&a);
+                if (lp_annots_get(annots, i, &a) != LP_OK || !a.type || std::strcmp(a.type, "Ink") != 0) continue;
+                if (!a.name || !*a.name || (a.flags & (LP_ANNOT_LOCKED | LP_ANNOT_READ_ONLY))) continue;
+                c->inkPageAnnots.push_back({a.name, Rect{std::min(a.x0, a.x1), std::min(a.y0, a.y1),
+                                                         std::abs(a.x1 - a.x0), std::abs(a.y1 - a.y0)}});
+            }
+        }
+        if (annots) lp_annots_close(annots);
+        if (p) lp_page_close(p);
+    }
+    int error = 0;
+    std::vector<std::string> hit;
+    for (auto it = c->inkPageAnnots.rbegin(); it != c->inkPageAnnots.rend(); ++it) {
+        auto known = c->inks.find(it->first);
+        const bool near = known != c->inks.end() ? strokeDistance(known->second->points, x, y) <= radius
+                                                 : x >= it->second.x - radius && x <= it->second.right() + radius &&
+                                                       y >= it->second.y - radius && y <= it->second.bottom() + radius;
+        if (near) hit.push_back(it->first);
+    }
+    for (const std::string& id : hit) {
+        auto known = c->inks.find(id);
+        std::shared_ptr<InkRecord> r = known != c->inks.end() ? known->second : nullptr;
+        const lp_status s = removeAnnot(c, page, id);
+        if (s != LP_OK) {
+            error = editError(c, s);
+            break;
+        }
+        *changed = true;
+        if (r) {
+            c->undo.push_back({false, r});
+            c->redo.clear();
+        }
+    }
+    return error;
+}
+
+void notifyEdit(lpr_canvas* c, int error) {
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+    if (c->options.event) c->options.event(c->options.event_user, LPR_EVENT_EDIT, error);
+}
+
+}  // namespace
+
+void lpr_ink_style_init(lpr_ink_style* s, lpr_tool tool) {
+    if (!s) return;
+    std::memset(s, 0, sizeof *s);
+    s->size = sizeof *s;
+    if (tool == LPR_TOOL_HIGHLIGHTER) {
+        s->color = 0xFFD400;
+        s->width = 12;
+        s->opacity = 0.35f;
+    } else {
+        s->color = 0x000000;
+        s->width = 1.5f;
+        s->opacity = 1;
+    }
+}
+
+void lpr_canvas_set_tool(lpr_canvas* c, lpr_tool tool, const lpr_ink_style* style) {
+    if (!c) return;
+    lpr_ink_style s;
+    if (style && style->size >= sizeof(lpr_ink_style)) {
+        s = *style;
+    } else {
+        lpr_ink_style_init(&s, tool);
+    }
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        if (tool != c->tool) c->live = InkLive{};
+        c->tool = tool;
+        c->inkStyle = s;
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+}
+
+int lpr_canvas_stylus(lpr_canvas* c, lpr_stylus_phase phase, float x, float y, float pressure, int eraser,
+                      int64_t timeNs) {
+    (void)timeNs;
+    if (!c) return 0;
+    // Erasing and the end of a stroke edit the document: docMutex first (lock order), only then.
+    bool erasing;
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        if (c->tool == LPR_TOOL_NONE && !c->live.active) return 0;
+        erasing = phase == LPR_STYLUS_DOWN ? (eraser || c->tool == LPR_TOOL_ERASER) : c->live.erasing;
+        if (!c->live.active && phase != LPR_STYLUS_DOWN) return 1;  // a stroke that did not start on a page
+    }
+    const bool edits = erasing || phase == LPR_STYLUS_UP;
+    std::unique_lock<std::mutex> docLock(c->docMutex, std::defer_lock);
+    if (edits) docLock.lock();
+    bool changed = false;
+    int error = 0;
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        InkLive& live = c->live;
+        if (phase == LPR_STYLUS_DOWN) {
+            live = InkLive{};
+            double px, py;
+            const int page = pageUnder(c, x, y, &px, &py);
+            if (page < 0) return 1;
+            live.active = true;
+            live.erasing = erasing;
+            live.tool = erasing ? LPR_TOOL_ERASER : c->tool;
+            live.stroke.page = page;
+            live.stroke.tool = live.tool;
+            live.stroke.style = c->inkStyle;
+            live.stroke.style.width = float(c->inkStyle.width * unitsPerLayout(c, page));  // page units from now
+        }
+        if (!live.active) return 1;
+        const int page = live.stroke.page;
+        double px, py;
+        screenToPage(c, page, x, y, &px, &py);  // outside the page too: a stroke may leave it
+        if (live.erasing) {
+            if (c->readOnly) {
+                error = LPR_EDIT_ERROR_READ_ONLY;
+            } else if (phase != LPR_STYLUS_CANCEL) {
+                const double radius = kEraserDp * c->options.density / c->camera.zoom() * unitsPerLayout(c, page);
+                error = eraseAt(c, page, px, py, radius, &changed);
+            }
+        } else if (phase != LPR_STYLUS_CANCEL) {
+            const bool moved = live.stroke.points.empty() || std::hypot(x - live.lastX, y - live.lastY) >= kInkStepPx;
+            if (moved || phase == LPR_STYLUS_UP) {
+                const float full = live.stroke.style.width;
+                const double w =
+                    live.tool == LPR_TOOL_PEN && pressure >= 0
+                        ? full * (kPenLightest + (1 - kPenLightest) * std::clamp(double(pressure), 0.0, 1.0))
+                        : full;
+                live.stroke.points.push_back({px, py, w});
+                live.lastX = x, live.lastY = y;
+            }
+        }
+        if (phase == LPR_STYLUS_UP && !live.erasing) {
+            auto r = std::make_shared<InkRecord>(std::move(live.stroke));
+            if (c->readOnly) {
+                error = LPR_EDIT_ERROR_READ_ONLY;
+            } else {
+                const lp_status s = addInk(c, r);
+                error = editError(c, s);
+                if (s == LP_OK) {
+                    c->undo.push_back({true, r});
+                    c->redo.clear();
+                    changed = true;
+                }
+            }
+        }
+        if (phase == LPR_STYLUS_UP || phase == LPR_STYLUS_CANCEL) live = InkLive{};
+        c->refreshWanted = true;
+    }
+    if (docLock.owns_lock()) docLock.unlock();
+    if (changed || error) {
+        notifyEdit(c, error);
+    } else if (c->options.wake) {
+        c->options.wake(c->options.wake_user);
+    }
+    return 1;
+}
+
+unsigned lpr_canvas_edit_state(lpr_canvas* c) {
+    if (!c) return 0;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    unsigned s = 0;
+    if (!c->undo.empty()) s |= LPR_EDIT_CAN_UNDO;
+    if (!c->redo.empty()) s |= LPR_EDIT_CAN_REDO;
+    if (c->doc && lp_document_is_dirty(c->doc)) s |= LPR_EDIT_DIRTY;
+    if (c->readOnly) s |= LPR_EDIT_READ_ONLY;
+    return s;
+}
+
+namespace {
+
+// Undo (from undo to redo) or redo (the other way).
+void step(lpr_canvas* c, bool undoing) {
+    int error = 0;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        auto& from = undoing ? c->undo : c->redo;
+        auto& to = undoing ? c->redo : c->undo;
+        if (from.empty()) return;
+        InkEdit e = from.back();
+        // Undoing an addition removes the stroke; undoing a removal puts it back (as a new annotation).
+        const bool add = e.added != undoing;
+        const lp_status s = add ? addInk(c, e.ink) : removeAnnot(c, e.ink->page, e.ink->id);
+        error = editError(c, s);
+        if (s == LP_OK) {
+            from.pop_back();
+            to.push_back(e);
+        }
+    }
+    notifyEdit(c, error);
+}
+
+}  // namespace
+
+void lpr_canvas_undo(lpr_canvas* c) {
+    if (c) step(c, true);
+}
+
+void lpr_canvas_redo(lpr_canvas* c) {
+    if (c) step(c, false);
+}
+
+lpr_status lpr_canvas_save(lpr_canvas* c, const char* path) {
+    if (!c || !path) return LPR_ERR_ARGUMENT;
+    lp_status s;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        if (!c->doc) return LPR_ERR_ARGUMENT;
+        s = lp_document_save(c->doc, path);
+    }
+    notifyEdit(c, 0);
+    return lpr_status_from_engine(s);
+}
+
+lpr_status lpr_canvas_save_fd(lpr_canvas* c, int fd, int append) {
+    if (!c || fd < 0) return LPR_ERR_ARGUMENT;
+    lp_status s;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        if (!c->doc) return LPR_ERR_ARGUMENT;
+        s = lp_document_save_fd(c->doc, fd, append ? LP_SAVE_APPEND : 0u);
+    }
+    notifyEdit(c, 0);
+    return lpr_status_from_engine(s);
 }

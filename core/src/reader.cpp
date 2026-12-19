@@ -36,6 +36,7 @@ lpr_status fromEngine(lp_status s) {
         case LP_ERR_FORMAT: return LPR_ERR_FORMAT;
         case LP_ERR_PASSWORD: return LPR_ERR_PASSWORD;
         case LP_ERR_MEMORY: return LPR_ERR_MEMORY;
+        case LP_ERR_READ_ONLY: return LPR_ERR_READ_ONLY;
         default: return LPR_ERR_INTERNAL;
     }
 }

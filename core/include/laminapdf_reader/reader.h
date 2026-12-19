@@ -27,7 +27,8 @@ typedef enum lpr_status {
     LPR_ERR_FORMAT = 3,   /* not a PDF, or damaged beyond repair                                        */
     LPR_ERR_PASSWORD = 4, /* encrypted: the password is missing or wrong                                */
     LPR_ERR_MEMORY = 5,
-    LPR_ERR_INTERNAL = 6 /* any other engine failure                                                   */
+    LPR_ERR_INTERNAL = 6, /* any other engine failure                                                  */
+    LPR_ERR_READ_ONLY = 7 /* the document takes no edits (encrypted or damaged)                          */
 } lpr_status;
 
 /* Version of the core, e.g. "0.0.1". */

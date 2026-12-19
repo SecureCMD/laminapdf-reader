@@ -5,7 +5,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// OpenGL ES 3.0 backend: one textured or solid quad per call, pixel rectangles mapped to clip space.
+// OpenGL ES 3.0 backend: one textured or solid quad per call, pixel rectangles mapped to clip space; solid
+// triangles (ink being drawn) from a stream buffer.
 #include <GLES3/gl3.h>
 
 #include <memory>
@@ -86,6 +87,12 @@ public:
         glBufferData(GL_ARRAY_BUFFER, sizeof unit, unit, GL_STATIC_DRAW);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glGenVertexArrays(1, &triVao_);
+        glBindVertexArray(triVao_);
+        glGenBuffers(1, &triVbo_);
+        glBindBuffer(GL_ARRAY_BUFFER, triVbo_);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
         glBindVertexArray(0);
         return true;
     }
@@ -94,6 +101,8 @@ public:
         if (lost_) return;
         if (vbo_) glDeleteBuffers(1, &vbo_);
         if (vao_) glDeleteVertexArrays(1, &vao_);
+        if (triVbo_) glDeleteBuffers(1, &triVbo_);
+        if (triVao_) glDeleteVertexArrays(1, &triVao_);
         if (program_) glDeleteProgram(program_);
     }
 
@@ -147,6 +156,27 @@ public:
         glDisable(GL_BLEND);
     }
 
+    void drawTriangles(const float* xy, int vertices, uint32_t argb, bool darken) override {
+        if (!xy || vertices < 3) return;
+        glBindVertexArray(triVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, triVbo_);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(sizeof(float) * 2 * size_t(vertices)), xy, GL_STREAM_DRAW);
+        glUniform1f(uTextured_, 0.f);
+        glUniform4f(uRect_, 0.f, 0.f, 1.f, 1.f);  // the vertices are pixels already
+        glUniform4f(uColor_, channel(argb, 16), channel(argb, 8), channel(argb, 0), channel(argb, 24));
+        glEnable(GL_BLEND);
+        if (darken) {
+            glBlendEquation(GL_MIN);
+            glBlendFunc(GL_ONE, GL_ONE);
+        } else {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+        glDrawArrays(GL_TRIANGLES, 0, vertices);
+        glBlendEquation(GL_FUNC_ADD);
+        glDisable(GL_BLEND);
+        glBindVertexArray(vao_);
+    }
+
     void drawTexture(uint32_t t, int x, int y, int w, int h) override {
         glUniform1f(uTextured_, 1.f);
         glBindTexture(GL_TEXTURE_2D, t);
@@ -164,7 +194,7 @@ private:
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 
-    GLuint program_ = 0, vao_ = 0, vbo_ = 0;
+    GLuint program_ = 0, vao_ = 0, vbo_ = 0, triVao_ = 0, triVbo_ = 0;
     GLint uRect_ = -1, uView_ = -1, uColor_ = -1, uTextured_ = -1, uTex_ = -1, uTone_ = -1;
     bool lost_ = false;
 };
