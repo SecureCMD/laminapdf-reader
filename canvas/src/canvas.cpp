@@ -512,6 +512,28 @@ void lpr_canvas_go_to(lpr_canvas* c, int page, float y) {
     if (c) command(c, [&](Camera& cam) { cam.goToPoint(page, y); });
 }
 
+int lpr_canvas_reading_point(lpr_canvas* c, float* y) {
+    if (y) *y = 0;
+    if (!c) return 0;
+    std::lock_guard<std::mutex> lock(c->inputMutex);
+    double at = 0;
+    const int page = c->camera.readingPoint(&at);
+    if (y) *y = float(at);
+    return page;
+}
+
+int lpr_canvas_fingerprint(lpr_canvas* c, char out[65]) {
+    if (!out) return 0;
+    out[0] = 0;
+    if (!c) return 0;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->doc || lp_document_fingerprint(c->doc, out) != LP_OK) {
+        out[0] = 0;
+        return 0;
+    }
+    return 1;
+}
+
 lpr_status lpr_canvas_outline(lpr_canvas* c, lpr_outline** out) {
     if (!c || !out) return LPR_ERR_ARGUMENT;
     *out = nullptr;

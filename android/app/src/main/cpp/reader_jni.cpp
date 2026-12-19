@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -229,6 +230,40 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeTouch(JNIEnv
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeGoTo(JNIEnv*, jobject, jlong h, jint page,
                                                                          jfloat y) {
     lpr_canvas_go_to(bridge(h)->canvas, page, y);
+}
+
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeReadingPoint(JNIEnv* env, jobject, jlong h,
+                                                                                 jfloatArray out) {
+    float y = 0;
+    const int page = lpr_canvas_reading_point(bridge(h)->canvas, &y);
+    env->SetFloatArrayRegion(out, 0, 1, &y);
+    return page;
+}
+
+JNIEXPORT jstring JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeFingerprint(JNIEnv* env, jobject, jlong h) {
+    char id[65];
+    return lpr_canvas_fingerprint(bridge(h)->canvas, id) ? env->NewStringUTF(id) : nullptr;
+}
+
+// Library pictures: a core of their own, one drawing at a time. Pixels R, G, B, A premultiplied, the byte order
+// of an ARGB_8888 bitmap.
+JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeThumbnail(JNIEnv* env, jclass, jint fd,
+                                                                                    jint width, jintArray size) {
+    static std::mutex mutex;
+    static lpr_core* core = nullptr;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!core && lpr_core_create(&core) != LPR_OK) return nullptr;
+    lpr_thumbnail* t = nullptr;
+    if (lpr_thumbnail_fd(core, fd, nullptr, width, &t) != LPR_OK || !t) return nullptr;
+    const jint wh[2] = {lpr_thumbnail_width(t), lpr_thumbnail_height(t)};
+    const jsize bytes = wh[0] * wh[1] * 4;
+    jbyteArray out = bytes > 0 ? env->NewByteArray(bytes) : nullptr;
+    if (out) {
+        env->SetByteArrayRegion(out, 0, bytes, static_cast<const jbyte*>(lpr_thumbnail_pixels(t)));
+        env->SetIntArrayRegion(size, 0, 2, wh);
+    }
+    lpr_thumbnail_close(t);
+    return out;
 }
 
 // The outline: a native copy read in one pass (strings as UTF-8 bytes: titles may hold any character).

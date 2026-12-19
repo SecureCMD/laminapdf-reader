@@ -11,6 +11,14 @@
     <string name="app_name">LaminaPDF</string>
     <string name="open_file">Open file</string>
     <string name="home_hint">Open a PDF to start reading.</string>
+    <string name="recent">Recent</string>
+    <string name="no_recent">No recent documents</string>
+    <string name="unavailable">Unavailable</string>
+    <string name="no_longer_available">This file is no longer available. It may have been moved, deleted or kept by an app that no longer shares it.</string>
+    <string name="pin">Pin</string>
+    <string name="unpin">Unpin</string>
+    <string name="remove">Remove</string>
+    <string name="remove_from_recent">Remove from Recent</string>
     <string name="overlay">Overlay</string>
     <string name="open_failed">This file can\'t be opened.</string>
     <string name="open_password">This file needs a password, which this version can\'t ask for yet.</string>
