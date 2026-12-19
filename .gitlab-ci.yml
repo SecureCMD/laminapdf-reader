@@ -9,7 +9,9 @@
 stages: [test]
 
 variables:
-  GIT_SUBMODULE_STRATEGY: recursive
+  # The engine comes from this server's copy (with work not yet published), fetched in before_script with
+  # the job's token; .gitmodules keeps the public address for everyone else.
+  GIT_SUBMODULE_STRATEGY: none
 
 default:
   image: ubuntu:24.04
@@ -21,6 +23,10 @@ default:
         apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
           build-essential clang clang-format-18 cmake ninja-build git python3 >/dev/null
       fi
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - git config submodule.external/laminapdf.url
+      "${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_NAMESPACE}/laminapdf.git"
+    - git submodule update --init --recursive --depth 50 || git submodule update --init --recursive
 
 workflow:
   auto_cancel:
