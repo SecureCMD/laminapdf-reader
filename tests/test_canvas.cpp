@@ -624,6 +624,39 @@ TEST_CASE("changing the layout keeps the page being read") {
     std::filesystem::remove(path);
 }
 
+TEST_CASE("wheel scrolling and pointer zoom") {
+    const std::string path =
+        writeTemp("lpr_canvas_scroll.pdf", lpr::test::makePdf(12, "Scroll", 612, 792, "0 g 72 72 200 200 re f"));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 1000, 800);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    lpr_canvas_stats s;
+    lpr_canvas_stats_init(&s);
+    lpr_canvas_get_stats(f.canvas, &s);
+    const float fit = s.zoom;
+    // Pages are 1000 px wide, so 1294 px tall plus the gap: three pages and a half down.
+    lpr_canvas_scroll(f.canvas, 0, 3.5f * 1294);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 3);
+    lpr_canvas_scroll(f.canvas, 0, -1e7f);  // stops at the top
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 0);
+    lpr_canvas_scroll(f.canvas, 0, NAN);  // ignored
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 0);
+    // Zoom around the bottom right corner: that point of the page stays under the pointer.
+    lpr_canvas_zoom_at(f.canvas, 2, 1000, 800);
+    f.settle(t);
+    lpr_canvas_get_stats(f.canvas, &s);
+    CHECK(std::fabs(s.zoom - 2 * fit) < 0.01f * fit);
+    lpr_canvas_scroll(f.canvas, 1e7f, 0);  // stops at the right edge: 1000 px of the 2000 px wide page
+    lpr_canvas_zoom_at(f.canvas, 0.5f, 1000, 800);
+    f.settle(t);
+    lpr_canvas_get_stats(f.canvas, &s);
+    CHECK(std::fabs(s.zoom - fit) < 0.01f * fit);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 0);
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("continuous e-paper reading opens the menu with a centre tap") {
     Layout l = threePages();
     Camera c;

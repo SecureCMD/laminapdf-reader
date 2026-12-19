@@ -88,6 +88,12 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     val currentPage: Int get() = nativeCurrentPage(handle)
     fun fit() = nativeFit(handle)
     fun zoomBy(factor: Float) = nativeZoomBy(handle, factor)
+
+    /** Zoom around a point of the view, in pixels (Ctrl with the wheel). */
+    fun zoomAt(factor: Float, x: Float, y: Float) = nativeZoomAt(handle, factor, x, y)
+
+    /** Moves the view by pixels, positive towards the right and the bottom of the document. */
+    fun scroll(dx: Float, dy: Float) = nativeScroll(handle, dx, dy)
     fun setDisplay(
         epaper: Boolean,
         fullRefreshEvery: Int,
@@ -149,6 +155,8 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private external fun nativeFit(handle: Long)
     private external fun nativeTrim(handle: Long, level: Int)
     private external fun nativeZoomBy(handle: Long, factor: Float)
+    private external fun nativeZoomAt(handle: Long, factor: Float, x: Float, y: Float)
+    private external fun nativeScroll(handle: Long, dx: Float, dy: Float)
     private external fun nativeSetDisplay(handle: Long, epaper: Boolean, fullEvery: Int, flash: Boolean, darkness: Float, saturation: Float, previewMs: Int)
     private external fun nativeRefresh(handle: Long, full: Boolean)
     private external fun nativeStats(handle: Long, out: FloatArray)
