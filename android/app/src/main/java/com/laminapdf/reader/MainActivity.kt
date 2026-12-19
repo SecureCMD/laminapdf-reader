@@ -37,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -102,7 +103,7 @@ class MainActivity : ComponentActivity() {
         pending = documentFrom(intent)
         val settings = ReaderSettings(this)
         setContent {
-            MaterialTheme {
+            ReaderTheme(dark = isSystemInDarkTheme() && !settings.epaper) {
                 var document by remember { mutableStateOf(pending) }
                 var showSettings by remember { mutableStateOf(false) }
                 LaunchedEffect(pending) { if (pending != null) document = pending }
@@ -186,7 +187,8 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         canvas.setLayout(settings.horizontal && !epaper, settings.spreads, settings.rightToLeft)
         page = canvas.currentPage
     }
-    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view) {
+    val dark = isSystemInDarkTheme() && !epaper
+    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view, dark) {
         canvas.setDisplay(
             epaper = epaper,
             fullRefreshEvery = settings.fullRefreshEvery,
@@ -194,6 +196,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
             textDarkness = if (epaper) settings.textDarkness.toFloat() else 0f,
             saturation = 1f,
             previewMs = Epaper.tuning.previewMs,
+            background = canvasBackground(dark),
         )
         canvas.setPaged(epaper && settings.paged)
         canvas.setTapTurns(settings.turnWith != ReaderSettings.TURN_KEYS)
@@ -305,7 +308,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color.White)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         if (!epaper) {
             ViewerTopBar(
                 title = title,
@@ -371,7 +374,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
 @Composable
 private fun ViewerTopBar(title: String, onBack: () -> Unit, onContents: (() -> Unit)?, settings: ReaderSettings) {
     Row(
-        Modifier.fillMaxWidth().background(Color.White).statusBarsPadding().height(56.dp),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().height(56.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextButton(onClick = onBack) { Text("‹ " + stringResource(R.string.library), fontSize = 16.sp) }
@@ -420,7 +423,7 @@ private fun ViewMenu(settings: ReaderSettings) {
 @Composable
 private fun Message(text: String) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Text(text, Modifier.background(Color.White).padding(16.dp))
+        Text(text, Modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp))
     }
 }
 
