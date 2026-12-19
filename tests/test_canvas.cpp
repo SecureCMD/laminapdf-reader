@@ -1214,3 +1214,114 @@ TEST_CASE("layers: listed as the document orders them, and turning one on draws 
     CHECK_EQ(redTiles(), 0);
     std::filesystem::remove(path);
 }
+
+namespace {
+
+lpr_comments_state commentsUntilDone(lpr_canvas* canvas) {
+    lpr_comments_state s;
+    lpr_comments_state_init(&s);
+    for (int i = 0; i < 500; ++i) {
+        lpr_canvas_comments_state(canvas, &s);
+        if (s.done) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return s;
+}
+
+std::string commentText(lpr_canvas* canvas, int index, int reply) {
+    char buf[256];
+    lpr_canvas_comment_text(canvas, index, reply, buf, sizeof buf);
+    return buf;
+}
+
+}  // namespace
+
+TEST_CASE("comments: listed with their replies and state, shown on their page, and a tap on a note reads it") {
+    // Page 0 objects: 4 page, 5 content, then annotations 6, 7, 8, 9, 10, 11.
+    std::vector<lpr::test::FixturePage> pages(2);
+    pages[0].annots = {
+        "<< /Type /Annot /Subtype /Text /Rect [100 600 124 624] /Contents (Check this figure) /T (Ana) "
+        "/M (D:20240131120000+01'00') /C [1 0.8 0] /Popup 11 0 R >>",
+        "<< /Type /Annot /Subtype /Text /Rect [100 600 124 624] /Contents (Fixed in the next draft) /T (Luis) "
+        "/IRT 6 0 R /M (D:20240201093000Z) >>",
+        "<< /Type /Annot /Subtype /Text /Rect [100 600 124 624] /T (Ana) /IRT 6 0 R /State (Completed) "
+        "/StateModel (Review) >>",
+        "<< /Type /Annot /Subtype /Highlight /Rect [72 400 300 424] /QuadPoints [72 424 300 424 72 400 300 400] "
+        "/T (Ana) >>",
+        "<< /Type /Annot /Subtype /Link /Rect [72 200 300 224] /A << /S /URI /URI (https://example.com) >> >>",
+        "<< /Type /Annot /Subtype /Popup /Rect [130 500 330 600] /Parent 6 0 R >>",
+    };
+    pages[1].annots = {
+        "<< /Type /Annot /Subtype /FreeText /Rect [72 700 300 730] /Contents (Draft) /DA (/F1 12 Tf) >>"};
+    const std::string path = writeTemp("lpr_canvas_comments.pdf", lpr::test::makePdfPages(pages));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    lpr_canvas_comments_load(f.canvas);
+    const lpr_comments_state st = commentsUntilDone(f.canvas);
+    CHECK_EQ(st.done, 1);
+    CHECK_EQ(st.count, 3);  // the note, the highlight, the free text; not the replies, the link or the popup
+    CHECK_EQ(st.pages_scanned, 2);
+    lpr_comment c;
+    lpr_comment_init(&c);
+    CHECK_EQ(lpr_canvas_comment(f.canvas, 0, &c), 1);
+    CHECK_EQ(std::string(c.type), std::string("Text"));
+    CHECK_EQ(std::string(c.author), std::string("Ana"));
+    CHECK_EQ(std::string(c.date), std::string("2024-01-31 12:00"));
+    CHECK_EQ(std::string(c.state), std::string("Completed"));
+    CHECK_EQ(c.has_color, 1);
+    CHECK_EQ(c.color, 0xFFCC00u);
+    CHECK_EQ(c.replies, 1);  // the state change without text is not a reply
+    CHECK_EQ(commentText(f.canvas, 0, -1), std::string("Check this figure"));
+    CHECK_EQ(commentText(f.canvas, 0, 0), std::string("Fixed in the next draft"));
+    lpr_comment_reply r;
+    lpr_comment_reply_init(&r);
+    CHECK_EQ(lpr_canvas_comment_reply(f.canvas, 0, 0, &r), 1);
+    CHECK_EQ(std::string(r.author), std::string("Luis"));
+    CHECK_EQ(lpr_canvas_comment_reply(f.canvas, 0, 1, &r), 0);
+    CHECK_EQ(lpr_canvas_comment(f.canvas, 1, &c), 1);
+    CHECK_EQ(std::string(c.type), std::string("Highlight"));
+    CHECK_EQ(lpr_canvas_comment(f.canvas, 2, &c), 1);
+    CHECK_EQ(c.page, 1);
+    CHECK_EQ(lpr_canvas_comment(f.canvas, 3, &c), 0);
+    // Shown: the view goes to its page and it is marked there.
+    int64_t t = 1'000'000'000;
+    lpr_canvas_comment_show(f.canvas, 2);
+    f.settle(t);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 1);
+    f.rec->blends = 0;
+    lpr_canvas_refresh(f.canvas, 0);
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);
+    CHECK_EQ(f.rec->lastBlend, 0x2E1D5BD6u);
+    lpr_canvas_comment_unmark(f.canvas);
+    f.rec->blends = 0;
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);
+    CHECK_EQ(f.rec->blends, 0);
+    // A tap on the note on page 0 reads it as the tapped comment.
+    lpr_canvas_go_to_page(f.canvas, 0);
+    f.settle(t);
+    const double z = 800.0 / (612 + 2 * Layout::kGap);
+    const float nx = float((Layout::kGap + 112) * z), ny = float((Layout::kGap + (792 - 612)) * z);
+    f.events.clear();
+    t += 500'000'000;
+    tap(f.canvas, nx, ny, t);
+    t += 500'000'000;
+    lpr_canvas_draw(f.canvas, t);
+    bool sawComment = false;
+    for (const auto& e : f.events) sawComment |= e.first == int(LPR_EVENT_COMMENT);
+    CHECK(sawComment);
+    CHECK_EQ(lpr_canvas_comment(f.canvas, LPR_COMMENT_TAPPED, &c), 1);
+    CHECK_EQ(std::string(c.author), std::string("Ana"));
+    CHECK_EQ(commentText(f.canvas, LPR_COMMENT_TAPPED, -1), std::string("Check this figure"));
+    // Opening a document forgets them, until they are asked for again.
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_comments_state again;
+    lpr_comments_state_init(&again);
+    lpr_canvas_comments_state(f.canvas, &again);
+    CHECK_EQ(again.active, 0);
+    CHECK_EQ(again.count, 0);
+    CHECK_EQ(lpr_canvas_comment(f.canvas, LPR_COMMENT_TAPPED, &c), 0);
+    std::filesystem::remove(path);
+}

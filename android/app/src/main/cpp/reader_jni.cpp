@@ -373,6 +373,65 @@ JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSelect
     return bytes(env, text.data(), text.size());
 }
 
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCommentsLoad(JNIEnv*, jobject, jlong h) {
+    lpr_canvas_comments_load(bridge(h)->canvas);
+}
+
+// active, done, count, pages scanned
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCommentsState(JNIEnv* env, jobject, jlong h,
+                                                                                  jintArray out) {
+    lpr_comments_state s;
+    lpr_comments_state_init(&s);
+    lpr_canvas_comments_state(bridge(h)->canvas, &s);
+    const jint v[4] = {s.active, s.done, s.count, s.pages_scanned};
+    env->SetIntArrayRegion(out, 0, 4, v);
+}
+
+// A comment as fields separated by NUL: type, author, subject, date, state, text, then per reply author, date,
+// text. ints: page, replies, has colour, colour. Null when it does not exist.
+JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeComment(JNIEnv* env, jobject, jlong h,
+                                                                                  jint index, jintArray ints) {
+    lpr_canvas* canvas = bridge(h)->canvas;
+    lpr_comment c;
+    lpr_comment_init(&c);
+    if (!lpr_canvas_comment(canvas, index, &c)) return nullptr;
+    const jint v[4] = {c.page, c.replies, c.has_color, jint(c.color)};
+    env->SetIntArrayRegion(ints, 0, 4, v);
+    std::string out;
+    auto field = [&out](const char* s) {
+        out += s;
+        out += '\0';
+    };
+    auto text = [&](int reply) {
+        std::string t(lpr_canvas_comment_text(canvas, index, reply, nullptr, 0) + 1, '\0');
+        lpr_canvas_comment_text(canvas, index, reply, t.data(), t.size());
+        field(t.c_str());
+    };
+    field(c.type);
+    field(c.author);
+    field(c.subject);
+    field(c.date);
+    field(c.state);
+    text(-1);
+    for (int i = 0; i < c.replies; ++i) {
+        lpr_comment_reply r;
+        lpr_comment_reply_init(&r);
+        lpr_canvas_comment_reply(canvas, index, i, &r);
+        field(r.author);
+        field(r.date);
+        text(i);
+    }
+    return bytes(env, out.data(), out.size());
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCommentShow(JNIEnv*, jobject, jlong h, jint index) {
+    lpr_canvas_comment_show(bridge(h)->canvas, index);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCommentUnmark(JNIEnv*, jobject, jlong h) {
+    lpr_canvas_comment_unmark(bridge(h)->canvas);
+}
+
 JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeLayerRows(JNIEnv*, jobject, jlong h) {
     return lpr_canvas_layer_rows(bridge(h)->canvas);
 }

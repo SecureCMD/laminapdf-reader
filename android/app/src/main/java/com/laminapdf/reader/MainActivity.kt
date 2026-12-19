@@ -305,12 +305,19 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     }
     val search = remember { SearchController(canvas, settings) }
     SearchEffects(search)
+    val comments = remember { CommentsController(canvas) }
+    CommentsEffects(comments)
     var link by remember { mutableStateOf<String?>(null) }
     DisposableEffect(canvas) {
         canvas.onLink = { link = canvas.takeLink() }
-        onDispose { canvas.onLink = null }
+        canvas.onComment = { comments.tappedOnPage() }
+        onDispose {
+            canvas.onLink = null
+            canvas.onComment = null
+        }
     }
     if (!epaper && layers) LayersDialog(canvas, onClose = { layers = false })
+    comments.shown?.let { if (!epaper) CommentDialog(it, onClose = { comments.closeShown() }) }
     link?.let { uri ->
         AlertDialog(
             onDismissRequest = { link = null },
@@ -327,6 +334,8 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     }
     BackHandler {
         when {
+            comments.shown != null -> { comments.closeShown(); if (epaper) canvas.refresh(full = true) }
+            comments.open -> { comments.close(); if (epaper) { menu = false; canvas.refresh(full = true) } }
             search.open -> { search.close(); if (epaper) canvas.refresh(full = true) }
             layers -> { layers = false; if (epaper) { menu = false; canvas.refresh(full = true) } }
             epaperSettings -> { epaperSettings = false; canvas.refresh(full = true) }
@@ -343,6 +352,14 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 onBack = onClose,
                 onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
                 onSearch = { if (search.open) search.close() else search.open = true },
+                onComments = {
+                    if (comments.open) {
+                        comments.close()
+                    } else {
+                        contents = false
+                        comments.open()
+                    }
+                },
                 onLayers = if (hasLayers) ({ layers = true }) else null,
                 settings = settings,
             )
@@ -354,6 +371,8 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         Row(Modifier.weight(1f)) {
             if (!epaper && wide && search.open && search.query.isNotBlank()) {
                 SearchResults(search)
+            } else if (!epaper && wide && comments.open) {
+                CommentsList(comments)
             } else if (!epaper && wide && contents) {
                 ContentsSheet(tree, section, ::pick)
             }
@@ -366,6 +385,13 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { contents = false },
                     )
                     ContentsSheet(tree, section, ::pick)
+                }
+                if (!epaper && !wide && comments.open) {
+                    Box(
+                        Modifier.fillMaxSize().background(Color(0x52000000))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { comments.close() },
+                    )
+                    CommentsList(comments, onPick = comments::pick)
                 }
                 when (status) {
                     null, NativeCanvas.STATUS_OK -> {}
@@ -391,6 +417,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                         onContents = if (outline.items.isNotEmpty()) ({ contents = true }) else null,
                         onSearch = { search.open = true; closeMenu() },
                         onLayers = if (hasLayers) ({ layers = true }) else null,
+                        onComments = { comments.open(); closeMenu() },
                     )
                 }
                 if (BuildConfig.DEBUG && !menu && !contents) {
@@ -401,6 +428,12 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 }
                 if (epaper && contents) {
                     EpaperContents(tree, section, ::pick, onClose = { contents = false; canvas.refresh(full = true) })
+                }
+                if (epaper && comments.open) {
+                    EpaperComments(comments, onClose = { comments.close(); menu = false; canvas.refresh(full = true) })
+                }
+                if (epaper && !comments.open) {
+                    comments.shown?.let { EpaperComment(it, onClose = { comments.closeShown(); canvas.refresh(full = true) }) }
                 }
                 if (epaper && layers) {
                     EpaperLayers(canvas, onClose = { layers = false; menu = false; canvas.refresh(full = true) })
@@ -420,6 +453,7 @@ private fun ViewerTopBar(
     onBack: () -> Unit,
     onContents: (() -> Unit)?,
     onSearch: () -> Unit,
+    onComments: () -> Unit,
     onLayers: (() -> Unit)?,
     settings: ReaderSettings,
 ) {
@@ -438,6 +472,7 @@ private fun ViewerTopBar(
         )
         if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
         TextButton(onClick = onSearch) { Text(stringResource(R.string.search), fontSize = 16.sp) }
+        TextButton(onClick = onComments) { Text(stringResource(R.string.comments), fontSize = 16.sp) }
         ViewMenu(settings, onLayers)
     }
 }

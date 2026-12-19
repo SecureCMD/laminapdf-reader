@@ -23,6 +23,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "comments.h"
 #include "geometry.h"
 #include "tiles.h"
 
@@ -86,6 +87,8 @@ public:
     lp_text* pageText(int page);
     // The links of a page that has been loaded for drawing; false when it has not been loaded yet.
     bool links(int page, std::vector<PageLink>* out) const;
+    // The comments of a page that has been loaded for drawing; false when it has not been loaded yet.
+    bool comments(int page, std::vector<Comment>* out) const;
     int tileSize() const { return tileSize_; }
 
 private:
@@ -113,6 +116,7 @@ private:
     std::atomic<uint64_t> content_{0};
     lp_layers* layers_ = nullptr;
     lp_document* doc_ = nullptr;
+    std::map<int, std::vector<Comment>> comments_;
     std::vector<PageSpec> pages_;
     std::vector<TileKey> queue_;  // most important first
     size_t queueHead_ = 0;
