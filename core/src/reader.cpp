@@ -12,6 +12,7 @@
 #include "core_internal.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <new>
 #include <vector>
@@ -57,8 +58,31 @@ lpr_status summarize(lp_document* doc, lpr_document_summary* out) {
     return fromEngine(s);
 }
 
-// Renders the first page and closes the document.
+// The picture the file stores for its first page, when it has enough detail for this width; closes the document
+// when it is used.
+bool embeddedThumbnail(lp_document* doc, int width, lpr_thumbnail** out) {
+    int w = 0, h = 0;
+    if (lp_document_thumbnail_size(doc, 0, &w, &h) != LP_OK || w <= 0 || h <= 0) return false;
+    if (w * 4 < width * 3) return false;  // scaled up by more than a third: drawing the page looks better
+    auto* t = new (std::nothrow) lpr_thumbnail;
+    if (!t) return false;
+    t->width = width;
+    t->height = std::clamp(int(std::lround(double(width) * h / w)), 1, width * 8);
+    t->pixels.assign(size_t(t->width) * size_t(t->height) * 4, 0xFF);
+    lp_bitmap bm{t->pixels.data(), t->width, t->height, size_t(t->width) * 4, LP_PIXEL_NATIVE};
+    if (lp_document_thumbnail(doc, 0, &bm) != LP_OK) {
+        delete t;
+        return false;
+    }
+    lp_document_close(doc);
+    *out = t;
+    return true;
+}
+
+// The first page's picture: the one the file stores if it is good enough (no page is loaded), else the page
+// drawn. Closes the document.
 lpr_status thumbnail(lp_document* doc, int width, lpr_thumbnail** out) {
+    if (embeddedThumbnail(doc, width, out)) return LPR_OK;
     lp_page* page = nullptr;
     lp_load_options lo;
     lp_load_options_init(&lo);
@@ -134,6 +158,7 @@ lpr_status lpr_core_create_with(const lpr_core_options* options, lpr_core** out)
         o.disk_cache_dir = options->cache_dir;
         o.disk_cache_limit = options->cache_limit;
     }
+    if (options && options->font_dir && *options->font_dir) o.font_dir = options->font_dir;
     lp_status s = lp_context_create(&o, &core->engine);
     if (s != LP_OK) {
         delete core;

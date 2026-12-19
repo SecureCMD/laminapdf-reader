@@ -103,6 +103,7 @@ struct Fixture {
         lpr_core_options co;
         lpr_core_options_init(&co);
         co.cache_dir = cacheDir;
+        co.font_dir = LPR_TEST_FONT_DIR;
         lpr_core_create_with(&co, &core);
         lpr_canvas_options o;
         lpr_canvas_options_init(&o);
@@ -419,6 +420,41 @@ TEST_CASE("the area around the pages takes the theme's colour") {
     CHECK((lpr_canvas_draw(f.canvas, t) & LPR_DRAW_PRESENT) != 0);  // drawn again at once
     CHECK_EQ(f.rec->clear, 0xFF0C0F14u);
     std::filesystem::remove(path);
+}
+
+TEST_CASE("the file's own wishes and whether it changed on disk") {
+    lpr::test::FixtureExtras extras;
+    extras.catalog = "/PageLayout /TwoPageRight /ViewerPreferences << /Direction /R2L /DisplayDocTitle true >>";
+    std::string bytes = lpr::test::makePdfPages({lpr::test::FixturePage{}, lpr::test::FixturePage{}}, 612, 792, extras);
+    // A title in the information dictionary, added after the fact (the engine repairs the offsets).
+    const std::string info = "<< /Title (Wishes) >>";
+    {
+        const size_t at = bytes.rfind("trailer");
+        const size_t root = bytes.find("/Root 1 0 R", at);
+        bytes.replace(root, 11, "/Root 1 0 R /Info 99 0 R");
+        bytes.insert(bytes.rfind("xref\n0 "), "99 0 obj\n" + info + "\nendobj\n");
+    }
+    const std::string path = writeTemp("lpr_canvas_prefs.pdf", bytes);
+    Fixture f;
+    lpr_document_prefs p;
+    lpr_document_prefs_init(&p);
+    CHECK_EQ(lpr_canvas_document_prefs(f.canvas, &p), 0);
+    CHECK_EQ(p.spreads, -1);
+    CHECK_EQ(lpr_canvas_file_state(f.canvas), LPR_FILE_UNKNOWN);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    CHECK_EQ(lpr_canvas_document_prefs(f.canvas, &p), 1);
+    CHECK_EQ(p.right_to_left, 1);
+    CHECK_EQ(p.spreads, 2);
+    CHECK_EQ(p.show_title, 1);
+    CHECK_EQ(std::string(p.title), "Wishes");
+    CHECK_EQ(lpr_canvas_file_state(f.canvas), LPR_FILE_UNCHANGED);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        out << "\n% appended\n";
+    }
+    CHECK_EQ(lpr_canvas_file_state(f.canvas), LPR_FILE_CHANGED);
+    std::filesystem::remove(path);
+    CHECK_EQ(lpr_canvas_file_state(f.canvas), LPR_FILE_MISSING);
 }
 
 TEST_CASE("night and sepia pages: the engine draws them, the sheet under the tiles matches") {

@@ -59,6 +59,7 @@
     <string name="scroll_down">Scroll down</string>
     <string name="scroll_across">Scroll across</string>
     <string name="right_to_left">Right to left</string>
+    <string name="document_updated">The document changed and was opened again</string>
     <string name="pages_normal">Normal pages</string>
     <string name="pages_sepia">Sepia pages</string>
     <string name="pages_night">Night pages</string>

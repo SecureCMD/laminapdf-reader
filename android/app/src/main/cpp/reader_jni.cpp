@@ -69,6 +69,15 @@ Bridge* bridge(jlong handle) {
 
 extern "C" {
 
+// The substitute fonts' folder, set once at start, before any core is made.
+static std::string gFontDir;
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetFontDir(JNIEnv* env, jclass, jstring dir) {
+    const char* d = env->GetStringUTFChars(dir, nullptr);
+    gFontDir = d ? d : "";
+    if (d) env->ReleaseStringUTFChars(dir, d);
+}
+
 JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIEnv* env, jobject self, jfloat density,
                                                                             jlong cacheBytes, jstring cacheDir) {
     auto* b = new Bridge;
@@ -88,6 +97,7 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
     lpr_core_options_init(&co);
     co.cache_dir = dir;
     co.cache_limit = uint64_t(512) << 20;
+    co.font_dir = gFontDir.c_str();
     lpr_core_create_with(&co, &b->core);
     if (dir) env->ReleaseStringUTFChars(cacheDir, dir);
     lpr_canvas_options o;
@@ -252,6 +262,18 @@ JNIEXPORT jstring JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeFingerpri
     return lpr_canvas_fingerprint(bridge(h)->canvas, id) ? env->NewStringUTF(id) : nullptr;
 }
 
+// How the file asks to be shown: null with no document, else its title ("" when none); out = right to left,
+// spreads (-1 when the file says nothing), show the title.
+JNIEXPORT jstring JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeDocumentPrefs(JNIEnv* env, jobject, jlong h,
+                                                                                     jintArray out) {
+    lpr_document_prefs p;
+    lpr_document_prefs_init(&p);
+    if (!lpr_canvas_document_prefs(bridge(h)->canvas, &p)) return nullptr;
+    const jint v[3] = {p.right_to_left, p.spreads, p.show_title};
+    env->SetIntArrayRegion(out, 0, 3, v);
+    return env->NewStringUTF(p.title);
+}
+
 // Library pictures: a core of their own, one drawing at a time. Pixels R, G, B, A premultiplied, the byte order
 // of an ARGB_8888 bitmap.
 JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeThumbnail(JNIEnv* env, jclass, jint fd,
@@ -259,7 +281,12 @@ JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeThumbn
     static std::mutex mutex;
     static lpr_core* core = nullptr;
     std::lock_guard<std::mutex> lock(mutex);
-    if (!core && lpr_core_create(&core) != LPR_OK) return nullptr;
+    if (!core) {
+        lpr_core_options co;
+        lpr_core_options_init(&co);
+        co.font_dir = gFontDir.c_str();
+        if (lpr_core_create_with(&co, &core) != LPR_OK) return nullptr;
+    }
     lpr_thumbnail* t = nullptr;
     if (lpr_thumbnail_fd(core, fd, nullptr, width, &t) != LPR_OK || !t) return nullptr;
     const jint wh[2] = {lpr_thumbnail_width(t), lpr_thumbnail_height(t)};

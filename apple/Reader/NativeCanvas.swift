@@ -58,12 +58,13 @@ final class NativeCanvas: @unchecked Sendable {
         var coreOptions = lpr_core_options()
         lpr_core_options_init(&coreOptions)
         coreOptions.cache_limit = 512 << 20
-        let created = cacheDir.map { dir in
-            dir.withCString { path -> lpr_status in
-                coreOptions.cache_dir = path
+        let created = withOptionalCString(cacheDir) { cache in
+            withOptionalCString(NativeCanvas.fontDir) { fonts in
+                coreOptions.cache_dir = cache
+                coreOptions.font_dir = fonts
                 return lpr_core_create_with(&coreOptions, &core)
             }
-        } ?? lpr_core_create_with(&coreOptions, &core)
+        }
         guard created == LPR_OK, let core else { return nil }
         self.core = core
         var options = lpr_canvas_options()
@@ -105,6 +106,28 @@ final class NativeCanvas: @unchecked Sendable {
         let page = Int(lpr_canvas_reading_point(handle, &y))
         return (page, y)
     }
+
+    /// Substitute fonts for text whose font the file does not carry, shipped in the app bundle.
+    static let fontDir = Bundle.main.path(forResource: "fonts", ofType: nil)
+
+    /// How the open document asks to be shown; nil with no document.
+    func documentPrefs() -> DocumentPrefs? {
+        var p = lpr_document_prefs()
+        lpr_document_prefs_init(&p)
+        guard lpr_canvas_document_prefs(handle, &p) != 0 else { return nil }
+        let title = withUnsafeBytes(of: &p.title) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let spreads: PageLayout.Spreads? = switch p.spreads {
+        case 0: .single
+        case 1: .pairs
+        case 2: .cover
+        default: nil
+        }
+        return DocumentPrefs(rightToLeft: p.right_to_left != 0, spreads: spreads,
+                             title: p.show_title != 0 && !title.trimmingCharacters(in: .whitespaces).isEmpty ? title : nil)
+    }
+
+    /// Whether the open document's file changed on disk since it was opened.
+    func fileChanged() -> Bool { lpr_canvas_file_state(handle) == LPR_FILE_CHANGED }
 
     /// The identity of the open document's bytes (64 hexadecimal digits), or "" when none is open.
     func fingerprint() -> String {
@@ -337,6 +360,19 @@ final class NativeCanvas: @unchecked Sendable {
     }
 
     func currentSection(_ outline: Outline) -> Int { Int(lpr_canvas_outline_current(handle, outline.handle)) }
+}
+
+/// The file's own wishes: right to left, spreads (nil: it says nothing), the title to show instead of the name.
+struct DocumentPrefs {
+    var rightToLeft: Bool
+    var spreads: PageLayout.Spreads?
+    var title: String?
+}
+
+/// Calls body with a C string for s, or NULL.
+func withOptionalCString<R>(_ s: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+    guard let s else { return body(nil) }
+    return s.withCString { body($0) }
 }
 
 struct PageLayout: Equatable {

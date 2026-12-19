@@ -8,7 +8,8 @@
 
 # Builds the engine, the core and the canvas for iOS devices and the iOS simulator and packs them as
 # build/apple/LaminaReaderKit.xcframework: one static library per platform with the C headers and a
-# module map, so that Swift imports them as the module LaminaReaderKit.
+# module map, so that Swift imports them as the module LaminaReaderKit; and build/apple/fonts, the substitute
+# fonts the app bundles.
 # Usage: tools/apple/build-xcframework.sh [Release|Debug]
 set -eu
 CONFIG="${1:-Release}"
@@ -45,6 +46,13 @@ module LaminaReaderKit {
     export *
 }
 EOF
+
+# Substitute fonts for text whose font a PDF does not carry (Liberation, SIL Open Font License 1.1): the
+# release the engine's build fetched, shipped as the app's fonts folder.
+rm -rf "$OUT/fonts"
+mkdir -p "$OUT/fonts"
+cp "$OUT"/ios/_deps/liberation_fonts-src/*.ttf "$OUT/fonts/"
+cp "$OUT/ios/_deps/liberation_fonts-src/LICENSE" "$OUT/fonts/LICENSE-Liberation.txt"
 
 rm -rf "$OUT/LaminaReaderKit.xcframework"
 xcodebuild -create-xcframework \

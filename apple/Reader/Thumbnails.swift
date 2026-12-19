@@ -81,7 +81,14 @@ final class Thumbnails: ObservableObject {
         func draw(_ url: URL, width: Int, scale: CGFloat) -> UIImage? {
             lock.lock()
             defer { lock.unlock() }
-            if core == nil { lpr_core_create(&core) }
+            if core == nil {
+                var o = lpr_core_options()
+                lpr_core_options_init(&o)
+                _ = withOptionalCString(NativeCanvas.fontDir) { fonts in
+                    o.font_dir = fonts
+                    return lpr_core_create_with(&o, &core)
+                }
+            }
             guard let core else { return nil }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }

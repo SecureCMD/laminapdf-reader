@@ -193,6 +193,14 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0, cacheDir: String? = nul
 
     /** The identity of the open document's bytes (64 hexadecimal digits), or null. */
     fun fingerprint(): String? = synchronized(life) { if (handle == 0L) null else nativeFingerprint(handle) }
+
+    /** How the open document asks to be shown; null with no document. */
+    fun documentPrefs(): DocumentPrefs? = synchronized(life) {
+        if (handle == 0L) return null
+        val v = IntArray(3)
+        val title = nativeDocumentPrefs(handle, v) ?: return null
+        DocumentPrefs(v[0] != 0, v[1].takeIf { it >= 0 }, if (v[2] != 0) title.takeIf { it.isNotBlank() } else null)
+    }
     fun fit() = nativeFit(handle)
     fun zoomBy(factor: Float) = nativeZoomBy(handle, factor)
 
@@ -298,6 +306,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0, cacheDir: String? = nul
     private external fun nativeOutlineCurrent(handle: Long, outline: Long): Int
     private external fun nativeReadingPoint(handle: Long, y: FloatArray): Int
     private external fun nativeFingerprint(handle: Long): String?
+    private external fun nativeDocumentPrefs(handle: Long, out: IntArray): String?
 
     companion object {
         const val STATUS_OK = 0
@@ -328,6 +337,29 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0, cacheDir: String? = nul
         internal fun closeOutline(outline: Long) = nativeOutlineClose(outline)
 
         @JvmStatic private external fun nativeThumbnail(fd: Int, width: Int, size: IntArray): ByteArray?
+        @JvmStatic private external fun nativeSetFontDir(dir: String)
+
+        /**
+         * Substitute fonts for text whose font the file does not carry: shipped in the assets, copied once per
+         * app version to a folder the engine can read by path. Call before the first canvas or thumbnail.
+         */
+        fun useFonts(context: android.content.Context) {
+            val dir = java.io.File(context.noBackupFilesDir, "fonts")
+            val version = "${BuildConfig.VERSION_CODE}-${BuildConfig.VERSION_NAME}"
+            val mark = java.io.File(dir, ".version")
+            if (!mark.exists() || mark.readText() != version) {
+                dir.mkdirs()
+                for (name in context.assets.list("fonts").orEmpty()) {
+                    context.assets.open("fonts/$name").use { input ->
+                        java.io.File(dir, name).outputStream().use { input.copyTo(it) }
+                    }
+                }
+                mark.writeText(version)
+                // Page images saved with other fonts would come back without their text: start the cache afresh.
+                java.io.File(context.cacheDir, "pages").deleteRecursively()
+            }
+            nativeSetFontDir(dir.path)
+        }
 
         /** A picture of the first page, width pixels wide; null when the file cannot be read. Any thread. */
         fun thumbnail(fd: Int, width: Int): android.graphics.Bitmap? {
@@ -402,3 +434,6 @@ data class Comment(
 ) {
     data class Reply(val author: String, val date: String, val text: String)
 }
+
+/** The file's own wishes: right to left, spreads (null: it says nothing), the title to show instead of the name. */
+data class DocumentPrefs(val rightToLeft: Boolean, val spreads: Int?, val title: String?)
