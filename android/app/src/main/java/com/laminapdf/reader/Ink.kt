@@ -130,6 +130,14 @@ fun InkEffects(ink: InkController, canvas: NativeCanvas) {
 /** The bar under the top bar while the pen is out: tools, colour, width, undo and redo, done. */
 @Composable
 fun InkBar(ink: InkController, settings: ReaderSettings, epaper: Boolean, onDone: () -> Unit) {
+    // E-paper: black on white, no accent colour.
+    val base = MaterialTheme.colorScheme
+    val themed = if (epaper) base.copy(primary = Color.Black, onPrimary = Color.White, surface = Color.White) else base
+    MaterialTheme(colorScheme = themed) { InkBarContent(ink, settings, epaper, onDone) }
+}
+
+@Composable
+private fun InkBarContent(ink: InkController, settings: ReaderSettings, epaper: Boolean, onDone: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val on = if (epaper) Color.Black else scheme.primary
     Row(
