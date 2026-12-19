@@ -30,6 +30,7 @@ struct ViewerView: View {
     @AppStorage("spreads") private var spreads = PageLayout.Spreads.single.rawValue
     @AppStorage("across") private var across = false
     @AppStorage("rightToLeft") private var rightToLeft = false
+    @AppStorage("pageLook") private var pageLook = PageLook.normal.rawValue
 
     private var layout: PageLayout {
         PageLayout(spreads: PageLayout.Spreads(rawValue: spreads) ?? .single, across: across, rightToLeft: rightToLeft)
@@ -135,13 +136,18 @@ struct ViewerView: View {
             // Debug: `-layers` opens the layer panel.
             if hasLayers && args.contains("-layers") { layers = true }
             doc.canvas.setLayout(layout)
-            doc.canvas.setBackground(scheme == .dark ? Palette.canvasDark : Palette.canvasLight)
+            // Debug: `-look sepia|night` sets how pages look.
+            if let i = args.firstIndex(of: "-look"), i + 1 < args.count {
+                pageLook = (args[i + 1] == "night" ? PageLook.night : args[i + 1] == "sepia" ? .sepia : .normal).rawValue
+            }
+            applyDisplay()
         }
         .onChange(of: layout) { l in
             doc.canvas.setLayout(l)
             doc.page = doc.canvas.currentPage
         }
-        .onChange(of: scheme) { s in doc.canvas.setBackground(s == .dark ? Palette.canvasDark : Palette.canvasLight) }
+        .onChange(of: scheme) { _ in applyDisplay() }
+        .onChange(of: pageLook) { _ in applyDisplay() }
         .onReceive(poll) { _ in
             guard sidebar, let outline = doc.outline else { return }
             let s = doc.canvas.currentSection(outline)
@@ -197,11 +203,29 @@ struct ViewerView: View {
                     Text("Scroll across").tag(true)
                 }
                 Toggle("Right to left", isOn: $rightToLeft)
+                Picker("Page look", selection: $pageLook) {
+                    Text("Normal pages").tag(PageLook.normal.rawValue)
+                    Text("Sepia pages").tag(PageLook.sepia.rawValue)
+                    Text("Night pages").tag(PageLook.night.rawValue)
+                }
             }
+            // Control-Option-N: night pages on or off (hidden; the menu shows the choice).
+            Button("") {
+                pageLook = pageLook == PageLook.night.rawValue ? PageLook.normal.rawValue : PageLook.night.rawValue
+            }
+            .keyboardShortcut("n", modifiers: [.control, .option])
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
             Button("Fit") { doc.canvas.fit() }
         }
         .padding(.horizontal, 16)
         .frame(height: 52)
+    }
+
+    private func applyDisplay() {
+        doc.canvas.setDisplay(background: scheme == .dark ? Palette.canvasDark : Palette.canvasLight,
+                              look: PageLook(rawValue: pageLook) ?? .normal)
     }
 
     private func pick(_ item: OutlineItem) {

@@ -39,11 +39,11 @@ namespace {
 
 constexpr uint32_t kBackground = 0xFFE7EAEF;        // around the pages
 constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;  // e-paper: no grey band to flash
-constexpr uint32_t kPaper = 0xFFFFFFFF;
-constexpr uint32_t kHit = 0x73FFD400;         // search matches (45 % yellow)
-constexpr uint32_t kCurrentHit = 0x8CFF8C00;  // the match shown (55 % orange)
-constexpr uint32_t kSelection = 0x471D5BD6;   // selected text (28 % accent)
-constexpr uint32_t kMarked = 0x2E1D5BD6;      // the comment being read (18 % accent), with an outline
+constexpr uint32_t kNightPaper = 0xFF000000;        // white under night mode (lightness inverted)
+constexpr uint32_t kHit = 0x73FFD400;               // search matches (45 % yellow)
+constexpr uint32_t kCurrentHit = 0x8CFF8C00;        // the match shown (55 % orange)
+constexpr uint32_t kSelection = 0x471D5BD6;         // selected text (28 % accent)
+constexpr uint32_t kMarked = 0x2E1D5BD6;            // the comment being read (18 % accent), with an outline
 constexpr uint32_t kMarkedEdge = 0xFF1D5BD6;
 constexpr uint32_t kHandle = 0xFF1D5BD6;  // selection handles
 constexpr double kKnobDp = 8;             // a handle's knob, below the line
@@ -123,6 +123,9 @@ struct lpr_canvas {
     // pressure or a lost GPU context (its tiles were the GPU's).
     lp_view* view = nullptr;
     bool viewLayoutDirty = false, viewRenderDirty = false;  // docMutex
+    // Compositor: the page look the view draws with.
+    bool renderNight = false;
+    uint32_t renderPaper = 0xFFFFFF;
     std::atomic<bool> viewRecreate{false};
 
     // Document, pages and layout change only when a document is opened, under docMutex; the compositor holds
@@ -1090,6 +1093,12 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     const bool still = !animating && !touching;
 
     // The view follows the layout and the way pages are drawn.
+    const uint32_t paper = display.paper ? display.paper & 0xFFFFFFu : 0xFFFFFFu;
+    if ((display.night != 0) != c->renderNight || paper != c->renderPaper) {
+        c->renderNight = display.night != 0;
+        c->renderPaper = paper;
+        c->viewRenderDirty = true;
+    }
     if (c->view && c->viewLayoutDirty) {
         std::vector<double> rects;
         rects.reserve(size_t(c->layout.count()) * 4);
@@ -1105,6 +1114,8 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         lp_render_params_init(&rp);
         rp.background = 0xFFFFFFFFu;
         rp.layers = c->layersChanged ? c->layers : nullptr;
+        rp.look = c->renderNight ? LP_LOOK_NIGHT : 0;
+        rp.paper = c->renderPaper;
         lp_view_set_render(c->view, &rp);
         c->viewRenderDirty = false;
         // Every tile goes: the ones on the GPU are shown under the new ones until those are complete (the
@@ -1310,9 +1321,11 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     std::vector<std::pair<Rect, bool>> highlights;
     if (present && c->backend) {
         int x, y, w, h;
+        // Under the tiles, the colour the page's white is drawn in.
+        const uint32_t sheet = c->renderNight ? kNightPaper : 0xFF000000u | c->renderPaper;
         for (int i = first; i <= last; ++i) {
             toScreen(c->layout.page(i), &x, &y, &w, &h);
-            c->backend->fillRect(x, y, w, h, kPaper);
+            c->backend->fillRect(x, y, w, h, sheet);
         }
         // Tiles from before a change of how pages are drawn, then what the view lists, bottom to top.
         auto shown = [&](const GpuTile& t) { return t.page >= first && t.page <= last && t.area.intersects(view); };
