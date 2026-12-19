@@ -184,6 +184,15 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         synchronized(outline) { if (handle == 0L || outline.handle == 0L) -1 else nativeOutlineCurrent(handle, outline.handle) }
     }
     val currentPage: Int get() = nativeCurrentPage(handle)
+
+    /** Where reading is: the page and the point of it at the top of the screen, for [goTo]. */
+    fun readingPoint(): Pair<Int, Float> = synchronized(life) {
+        val y = FloatArray(1)
+        if (handle == 0L) 0 to 0f else nativeReadingPoint(handle, y) to y[0]
+    }
+
+    /** The identity of the open document's bytes (64 hexadecimal digits), or null. */
+    fun fingerprint(): String? = synchronized(life) { if (handle == 0L) null else nativeFingerprint(handle) }
     fun fit() = nativeFit(handle)
     fun zoomBy(factor: Float) = nativeZoomBy(handle, factor)
 
@@ -285,6 +294,8 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private external fun nativeSearchShow(handle: Long, index: Int)
     private external fun nativeSearchStep(handle: Long, direction: Int): Int
     private external fun nativeOutlineCurrent(handle: Long, outline: Long): Int
+    private external fun nativeReadingPoint(handle: Long, y: FloatArray): Int
+    private external fun nativeFingerprint(handle: Long): String?
 
     companion object {
         const val STATUS_OK = 0
@@ -313,6 +324,16 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         @JvmStatic private external fun nativeOutlineYs(outline: Long): FloatArray
 
         internal fun closeOutline(outline: Long) = nativeOutlineClose(outline)
+
+        @JvmStatic private external fun nativeThumbnail(fd: Int, width: Int, size: IntArray): ByteArray?
+
+        /** A picture of the first page, width pixels wide; null when the file cannot be read. Any thread. */
+        fun thumbnail(fd: Int, width: Int): android.graphics.Bitmap? {
+            val size = IntArray(2)
+            val pixels = nativeThumbnail(fd, width, size) ?: return null
+            return android.graphics.Bitmap.createBitmap(size[0], size[1], android.graphics.Bitmap.Config.ARGB_8888)
+                .apply { copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pixels)) }
+        }
 
         /** Loads the native library (done by the first use of this class). */
         fun ensureLoaded() = Unit

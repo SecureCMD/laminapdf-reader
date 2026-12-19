@@ -15,10 +15,8 @@ import android.provider.OpenableColumns
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,6 +78,14 @@ class MainActivity : ComponentActivity() {
     /** The open document's canvas, for memory pressure. */
     var trimMemory: ((Int) -> Unit)? = null
 
+    /** Set by the viewer: remembers where reading is (the process may end while the app is away). */
+    var saveReading: (() -> Unit)? = null
+
+    override fun onStop() {
+        saveReading?.invoke()
+        super.onStop()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // Hidden or running low: keep a small cache. In the background list or critical: free everything.
@@ -103,6 +109,8 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) getExternalFilesDir(null)
         pending = documentFrom(intent)
         val settings = ReaderSettings(this)
+        val recents = Recents(this)
+        val thumbnails = Thumbnails(this)
         setContent {
             ReaderTheme(dark = isSystemInDarkTheme() && !settings.epaper) {
                 var document by remember { mutableStateOf(pending) }
@@ -114,9 +122,13 @@ class MainActivity : ComponentActivity() {
                         BackHandler { showSettings = false }
                         EpaperSettings(settings, onClose = { showSettings = false })
                     }
-                    doc == null -> Home(onOpen = { document = it }, onSettings = { showSettings = true })
+                    doc == null && settings.epaper ->
+                        EpaperLibrary(recents, thumbnails, onOpen = { document = it }, onSettings = { showSettings = true })
+                    doc == null -> Library(recents, thumbnails, onOpen = { document = it }, onSettings = { showSettings = true })
                     // A document that arrives while another is open replaces it: a new viewer, the old one released.
-                    else -> key(doc) { Viewer(doc, settings, onClose = { document = null; pending = null }) }
+                    else -> key(doc) {
+                        Viewer(doc, settings, recents, thumbnails, onClose = { document = null; pending = null })
+                    }
                 }
             }
         }
@@ -135,7 +147,7 @@ class MainActivity : ComponentActivity() {
     /** A document given by another app, or (debug builds) a file named by the "path" extra. */
     private fun documentFrom(intent: Intent?): Uri? {
         if (intent == null) return null
-        if (intent.action == Intent.ACTION_VIEW) return intent.data
+        if (intent.action == Intent.ACTION_VIEW) return intent.data?.also { Recents.keepAccess(this, it) }
         if (BuildConfig.DEBUG) {
             // Panel tuning trials: --ei preview_ms 40 --es fast_mode A2P
             Epaper.tuning = Epaper.Tuning(intent.getIntExtra("preview_ms", 0), intent.getStringExtra("fast_mode"))
@@ -146,22 +158,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Home(onOpen: (Uri) -> Unit, onSettings: () -> Unit) {
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onOpen) }
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
-        Text(stringResource(R.string.home_hint), Modifier.padding(top = 8.dp, bottom = 24.dp))
-        Button(onClick = { picker.launch(arrayOf("application/pdf")) }) { Text(stringResource(R.string.open_file)) }
-        TextButton(onClick = onSettings, Modifier.padding(top = 16.dp)) { Text(stringResource(R.string.epaper)) }
-    }
-}
-
-@Composable
-private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
+private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbnails: Thumbnails, onClose: () -> Unit) {
     val context = LocalContext.current
     val activity = context as? MainActivity
     val density = context.resources.displayMetrics.density
@@ -181,6 +178,12 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     var contents by remember { mutableStateOf(false) }
     var section by remember { mutableIntStateOf(-1) }
     var hasLayers by remember { mutableStateOf(false) }
+    var fingerprint by remember { mutableStateOf("") }
+    fun saveReading() {
+        if (fingerprint.isEmpty()) return
+        val (p, y) = canvas.readingPoint()
+        recents.read(fingerprint, p, y)
+    }
     var layers by remember { mutableStateOf(false) }
     val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
 
@@ -211,7 +214,15 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         status = withContext(Dispatchers.IO) { openDescriptor(context, uri)?.use { pfd -> canvas.open(pfd.fd) } ?: -1 }
         pageCount = canvas.pageCount
         page = canvas.currentPage
-        if (status == NativeCanvas.STATUS_OK) outline = withContext(Dispatchers.IO) { canvas.outline() }
+        if (status == NativeCanvas.STATUS_OK) {
+            // Back where reading stopped, found by the document's bytes (a moved or renamed copy resumes too).
+            fingerprint = canvas.fingerprint() ?: ""
+            val entry = recents.opened(uri, title.removeSuffix(".pdf").removeSuffix(".PDF"), pageCount, fingerprint, thumbnails)
+            if (entry.page > 0 || entry.y > 0f) canvas.goTo(entry.page, entry.y)
+            page = canvas.currentPage
+            thumbnails.image(entry, (150 * density).toInt())  // drawn while the file is surely readable
+            outline = withContext(Dispatchers.IO) { canvas.outline() }
+        }
         hasLayers = status == NativeCanvas.STATUS_OK && canvas.layerRows().isNotEmpty()
         android.util.Log.i("LaminaReader", "open $uri: status $status, $pageCount pages, e-paper $epaper")
     }
@@ -226,10 +237,13 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         onDispose { held.close() }
     }
     DisposableEffect(Unit) {
-        canvas.onPage = { page = it }
+        canvas.onPage = { page = it; saveReading() }
+        activity?.saveReading = { saveReading() }
         canvas.onMenu = { if (epaper) menu = !menu }
         activity?.trimMemory = { canvas.trim(it) }
         onDispose {
+            saveReading()
+            activity?.saveReading = null
             activity?.keyTurn = null
             activity?.trimMemory = null
             // Stop the render thread before the canvas goes.
@@ -568,7 +582,7 @@ private fun displayName(context: android.content.Context, uri: Uri): String {
     return uri.lastPathSegment?.substringAfterLast('/') ?: ""
 }
 
-private fun openDescriptor(context: android.content.Context, uri: Uri): ParcelFileDescriptor? =
+internal fun openDescriptor(context: android.content.Context, uri: Uri): ParcelFileDescriptor? =
     try {
         if (uri.scheme == "file") {
             ParcelFileDescriptor.open(File(requireNotNull(uri.path)), ParcelFileDescriptor.MODE_READ_ONLY)
