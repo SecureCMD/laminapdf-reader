@@ -30,9 +30,8 @@
 #include "core_internal.h"
 #include "layout.h"
 #include "page_units.h"
-#include "scheduler.h"
+#include "pages.h"
 #include "search.h"
-#include "tiles.h"
 
 using namespace lpr::canvas;
 
@@ -77,11 +76,12 @@ float percentile(std::vector<float> v, double p) {
     return v[i];
 }
 
+// A tile of the engine view, uploaded: where it goes in layout units (points at zoom 1).
 struct GpuTile {
     uint32_t texture = 0;
     int64_t bytes = 0;
-    uint64_t lastFrame = 0;
-    uint64_t content = 0;  // drawn with this content version; older ones are shown until replaced
+    int page = -1;
+    Rect area;
 };
 
 // What a presented frame showed, to tell whether the screen is out of date.
@@ -117,7 +117,13 @@ struct lpr_canvas {
     std::vector<PageSpec> pages;
     Layout layout;
     LayoutOptions layoutOptions;  // under docMutex
-    std::unique_ptr<Scheduler> scheduler;
+    std::unique_ptr<PageStore> pageStore;
+    // The engine view: which tiles exist, renders them, keeps them within the memory budget. Called with
+    // docMutex held (one thread at a time, as it asks). Made with the document, and again after memory
+    // pressure or a lost GPU context (its tiles were the GPU's).
+    lp_view* view = nullptr;
+    bool viewLayoutDirty = false, viewRenderDirty = false;  // docMutex
+    std::atomic<bool> viewRecreate{false};
 
     // Document, pages and layout change only when a document is opened, under docMutex; the compositor holds
     // it for a whole frame. Lock order: docMutex, then inputMutex.
@@ -132,16 +138,15 @@ struct lpr_canvas {
 
     // Compositor thread only.
     std::unique_ptr<Backend> backend;
-    std::unordered_map<TileKey, GpuTile, TileKeyHash> gpu;
+    std::unordered_map<uint64_t, GpuTile> gpu;  // by the view's tile id
+    // Tiles drawn before the way pages are drawn changed (a layer): shown under the new ones until those
+    // cover the screen, so that the page does not go blank.
+    std::vector<GpuTile> stale;
     int64_t gpuBytes = 0;
     uint64_t frame = 0;
-    std::vector<TileKey> lastWanted;
-    // Memory pressure: the screen's tiles and pages (render thread writes, trim reads), and a GPU trim request.
+    // Memory pressure: the screen's pages (render thread writes, trim reads).
     std::mutex shownMutex;
-    std::vector<TileKey> shownTiles;
     std::unordered_set<int> shownPages;
-    std::atomic<bool> gpuTrimWanted{false};
-    std::vector<RenderedTile> uploads;
     int64_t lastFrameNs = 0;
     std::array<float, kStatsWindow> frameMs{}, intervalMs{};
     int statsCount = 0, intervalCount = 0, janky = 0;
@@ -201,12 +206,30 @@ void closeDocument(lpr_canvas* c) {
         c->pendingComment = Comment{};
         c->pendingUri.clear();
     }
-    c->scheduler->setDocument(nullptr, {});
+    if (c->view) lp_view_destroy(c->view);  // before the layers it draws with
+    c->view = nullptr;
+    c->pageStore->setDocument(nullptr, {});
     if (c->layers) lp_layers_close(c->layers);
     c->layers = nullptr;
     if (c->doc) lp_document_close(c->doc);
     c->doc = nullptr;
     c->pages.clear();
+}
+
+// docMutex held. The document must be set.
+void createView(lpr_canvas* c) {
+    if (c->view) lp_view_destroy(c->view);
+    c->view = nullptr;
+    if (!c->doc) return;
+    lp_view_options o;
+    lp_view_options_init(&o);
+    o.threads = c->options.threads;
+    o.tile_size = c->options.tile_size;
+    o.memory_budget = size_t(c->options.cache_bytes);
+    o.wake = c->options.wake;
+    o.user = c->options.wake_user;
+    if (lp_view_create(c->doc, &o, &c->view) != LP_OK) c->view = nullptr;
+    c->viewLayoutDirty = c->viewRenderDirty = true;
 }
 
 lpr_status adopt(lpr_canvas* c, lp_document* doc) {
@@ -251,55 +274,66 @@ lpr_status adopt(lpr_canvas* c, lp_document* doc) {
             if (c->layers) lp_layers_close(c->layers);
             c->layers = nullptr;
         }
-        c->scheduler->setDocument(doc, std::move(pages), c->layers);
+        c->pageStore->setDocument(doc, std::move(pages));
+        createView(c);
         ++c->docGeneration;  // the compositor drops the previous document's tiles
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
     return LPR_OK;
 }
 
-int baseLevel(const lpr_canvas* c) {
-    // A whole-page fallback about 256 pixels wide (one tile), kept for every visible page.
-    const double w = std::max(1.0, c->layout.maxPageWidth());
-    return std::clamp(int(std::floor(2 * std::log2(256.0 / w))), kMinLevel, kMaxLevel);
+void destroyTextures(lpr_canvas* c) {
+    if (c->backend) {
+        for (auto& [id, t] : c->gpu) c->backend->destroyTexture(t.texture);
+        for (GpuTile& t : c->stale) c->backend->destroyTexture(t.texture);
+    }
+    c->gpu.clear();
+    c->stale.clear();
+    c->gpuBytes = 0;
 }
 
-// Uploads finished tiles within the budget; returns how many.
-size_t uploadTiles(lpr_canvas* c, double budgetMs) {
+// Takes ready tiles and uploads them within the budget; returns how many. *more: some may still be ready.
+size_t uploadTiles(lpr_canvas* c, double budgetMs, bool* more = nullptr) {
     const auto start = std::chrono::steady_clock::now();
-    c->uploads.clear();
-    while (msSince(start) < budgetMs) {
-        const size_t before = c->uploads.size();
-        c->scheduler->takeCompleted(c->uploads, 1);
-        if (c->uploads.size() == before) break;
-        RenderedTile& t = c->uploads.back();
-        if (!c->backend) continue;
-        const uint32_t tex = c->backend->createTexture(t.width, t.height, t.pixels.data());
+    size_t n = 0;
+    if (more) *more = false;
+    while (c->view) {
+        if (msSince(start) >= budgetMs) {
+            if (more) *more = true;
+            break;
+        }
+        lp_view_tile t;
+        if (lp_view_take_ready(c->view, &t, 1) != 1) break;
+        ++n;
+        const uint32_t tex = c->backend ? c->backend->createTexture(t.pixel_width, t.pixel_height, t.pixels) : 0;
+        lp_view_free_pixels(c->view, t.id);
         if (!tex) continue;
-        auto [it, inserted] = c->gpu.try_emplace(t.key);
+        auto [it, inserted] = c->gpu.try_emplace(t.id);
         if (!inserted) {
             c->backend->destroyTexture(it->second.texture);
             c->gpuBytes -= it->second.bytes;
         }
-        it->second = {tex, int64_t(t.width) * t.height * 4, c->frame, t.content};
+        it->second = {tex, int64_t(t.pixel_width) * t.pixel_height * 4, t.page, Rect{t.x, t.y, t.width, t.height}};
         c->gpuBytes += it->second.bytes;
     }
     c->uploadMsLast = float(msSince(start));
-    return c->uploads.size();
+    return n;
 }
 
-void evict(lpr_canvas* c) {
-    const int64_t budget = c->options.cache_bytes;
-    while (c->gpuBytes > budget) {
-        auto victim = c->gpu.end();
-        for (auto it = c->gpu.begin(); it != c->gpu.end(); ++it)
-            if (it->second.lastFrame < c->frame &&
-                (victim == c->gpu.end() || it->second.lastFrame < victim->second.lastFrame))
-                victim = it;
-        if (victim == c->gpu.end()) break;  // everything is on screen
-        if (c->backend) c->backend->destroyTexture(victim->second.texture);
-        c->gpuBytes -= victim->second.bytes;
-        c->gpu.erase(victim);
+// Drops the tiles the view evicted.
+void takeEvicted(lpr_canvas* c) {
+    if (!c->view) return;
+    uint64_t ids[64];
+    for (;;) {
+        const int n = lp_view_take_evicted(c->view, ids, 64);
+        for (int i = 0; i < n; ++i) {
+            auto it = c->gpu.find(ids[i]);
+            if (it == c->gpu.end()) continue;  // already moved to the stale ones
+            if (c->backend) c->backend->destroyTexture(it->second.texture);
+            c->gpuBytes -= it->second.bytes;
+            c->gpu.erase(it);
+        }
+        if (n < 64) return;
     }
 }
 
@@ -319,12 +353,15 @@ void publishStats(lpr_canvas* c, float frameMs) {
     s.janky_frames = c->janky;
     s.tiles_cached = int(c->gpu.size());
     s.cache_bytes = c->gpuBytes;
-    s.tiles_queued = c->scheduler->queued();
-    s.tiles_rendering = c->scheduler->rendering();
-    s.tiles_rendered = c->scheduler->rendered();
-    s.render_ms_avg = float(c->scheduler->renderMsAverage());
+    lp_view_stats vs;
+    lp_view_stats_init(&vs);
+    if (c->view) lp_view_get_stats(c->view, &vs);
+    s.tiles_queued = vs.queued - vs.held_back;  // held back by the budget or by motion: not waiting for a worker
+    s.tiles_rendering = vs.rendering;
+    s.tiles_rendered = int(vs.rendered);
+    s.render_ms_avg = float(vs.render_ms);
     s.upload_ms_last = c->uploadMsLast;
-    s.pages_loaded = c->scheduler->pagesLoaded();
+    s.pages_loaded = c->pageStore->loaded();
     s.zoom = float(c->zoom);
     s.first_visible_page = c->firstVisible;
     s.level = c->level;
@@ -403,6 +440,7 @@ void lpr_canvas_set_layout(lpr_canvas* c, const lpr_canvas_layout* l) {
         c->layout.set(std::move(widths), std::move(heights), o);
         if (c->layout.count() > 0) c->camera.relayout(page);
         c->refreshWanted = true;
+        c->viewLayoutDirty = true;
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
 }
@@ -446,16 +484,15 @@ void lpr_canvas_refresh(lpr_canvas* c, int full) {
 
 void lpr_canvas_trim(lpr_canvas* c, int level) {
     if (!c || level <= 0) return;
-    std::vector<TileKey> tiles;
     std::unordered_set<int> pages;
     {
         std::lock_guard<std::mutex> lock(c->shownMutex);
-        tiles = c->shownTiles;
         pages = c->shownPages;
     }
-    c->scheduler->trim(tiles, pages);
+    c->pageStore->trim(pages);
     lp_context_trim(lpr_core_engine(c->core), level >= 2 ? 0 : kTrimEngineBytes);
-    c->gpuTrimWanted = true;
+    // Strong pressure: every tile goes; the view starts again with the screen (previews come back first).
+    if (level >= 2) c->viewRecreate = true;
     if (c->options.wake) c->options.wake(c->options.wake_user);
 }
 
@@ -669,7 +706,7 @@ bool hitLink(lpr_canvas* c, double sx, double sy) {
     for (int i = first; i <= last; ++i) {
         const Rect& pr = c->layout.page(i);
         if (x < pr.x - slop || x > pr.right() + slop || y < pr.y - slop || y > pr.bottom() + slop) continue;
-        if (!c->scheduler->links(i, &links)) continue;
+        if (!c->pageStore->links(i, &links)) continue;
         // The topmost link (the last drawn) whose area, a little larger for fingers, holds the point.
         for (auto it = links.rbegin(); it != links.rend(); ++it)
             for (const Rect& f : it->areas) {
@@ -685,7 +722,7 @@ bool hitLink(lpr_canvas* c, double sx, double sy) {
     std::vector<Comment> notes;
     for (int i = first; i <= last; ++i) {
         const Rect& pr = c->layout.page(i);
-        if (!c->scheduler->comments(i, &notes)) continue;
+        if (!c->pageStore->comments(i, &notes)) continue;
         for (auto it = notes.rbegin(); it != notes.rend(); ++it) {
             const bool icon = it->type == "Text" || it->type == "FileAttachment" || it->type == "Sound";
             if (!icon && (it->type == "FreeText" || (it->contents.empty() && it->replies.empty()))) continue;
@@ -888,11 +925,7 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
     if (c->options.cache_bytes <= 0) c->options.cache_bytes = int64_t(192) << 20;
     if (!(c->options.density > 0)) c->options.density = 1;
     lpr_canvas_display_init(&c->display);
-    auto wake = c->options.wake;
-    void* user = c->options.wake_user;
-    c->scheduler = std::make_unique<Scheduler>(c->options.threads, c->options.tile_size, [wake, user] {
-        if (wake) wake(user);
-    });
+    c->pageStore = std::make_unique<PageStore>();
     if (c->options.fling_time_constant > 0) c->camera.flingTau = c->options.fling_time_constant;
     c->search = std::make_unique<Search>([c] {
         // New highlights: the screen is out of date (on e-paper too).
@@ -921,7 +954,7 @@ void lpr_canvas_destroy(lpr_canvas* c) {
         std::lock_guard<std::mutex> lock(c->docMutex);
         closeDocument(c);
     }
-    c->scheduler.reset();
+    c->pageStore.reset();
     delete c;
 }
 
@@ -965,13 +998,15 @@ lpr_status lpr_canvas_gpu_attach_metal(lpr_canvas* c, void* metalLayer) {
 
 void lpr_canvas_gpu_detach(lpr_canvas* c, int contextLost) {
     if (!c || !c->backend) return;
-    if (contextLost)
+    if (contextLost) {
         c->backend->contextLost();
-    else
-        for (auto& [k, t] : c->gpu) c->backend->destroyTexture(t.texture);
-    c->gpu.clear();
-    c->gpuBytes = 0;
-    c->lastWanted.clear();  // tiles must come again
+        c->gpu.clear();
+        c->stale.clear();
+        c->gpuBytes = 0;
+    } else {
+        destroyTextures(c);
+    }
+    c->viewRecreate = true;  // the view's tiles were the GPU's: they must come again
     c->backend.reset();
 }
 
@@ -1012,17 +1047,17 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     std::lock_guard<std::mutex> docLock(c->docMutex);
     if (c->drawnGeneration != c->docGeneration) {
         c->drawnGeneration = c->docGeneration;
-        if (c->backend)
-            for (auto& [k, t] : c->gpu) c->backend->destroyTexture(t.texture);
-        c->gpu.clear();
-        c->gpuBytes = 0;
-        c->lastWanted.clear();
+        destroyTextures(c);
         c->statsCount = c->intervalCount = c->janky = 0;
         c->lastFrameNs = 0;
         c->frame = 0;
         c->presentedAny = c->presentedFast = c->presentedComplete = c->timedOut = false;
         c->settleStartNs = c->flashUntilNs = 0;
         c->qualitySinceFull = c->presents = c->fullRefreshes = 0;
+    }
+    if (c->viewRecreate.exchange(false) && c->doc) {
+        destroyTextures(c);
+        createView(c);
     }
     ++c->frame;
     Camera cam;
@@ -1049,15 +1084,39 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     }
     const bool epaper = display.epaper != 0;
     const bool still = !animating && !touching;
-    size_t uploaded = uploadTiles(c, kUploadBudgetMs);
 
-    const int T = c->options.tile_size;
+    // The view follows the layout and the way pages are drawn.
+    if (c->view && c->viewLayoutDirty) {
+        std::vector<double> rects;
+        rects.reserve(size_t(c->layout.count()) * 4);
+        for (int i = 0; i < c->layout.count(); ++i) {
+            const Rect& r = c->layout.page(i);
+            rects.insert(rects.end(), {r.x, r.y, r.w, r.h});
+        }
+        lp_view_set_layout(c->view, rects.data(), c->layout.count());
+        c->viewLayoutDirty = false;
+    }
+    if (c->view && c->viewRenderDirty) {
+        lp_render_params rp;
+        lp_render_params_init(&rp);
+        rp.background = 0xFFFFFFFFu;
+        rp.layers = c->layers;
+        lp_view_set_render(c->view, &rp);
+        c->viewRenderDirty = false;
+        // Every tile goes: the ones on the GPU are shown under the new ones until those are complete (the
+        // first set kept, should the state change again before then).
+        if (c->stale.empty()) {
+            for (auto& [id, t] : c->gpu) c->stale.push_back(t);
+        } else if (c->backend) {
+            for (auto& [id, t] : c->gpu) c->backend->destroyTexture(t.texture);
+        }
+        for (auto& [id, t] : c->gpu) c->gpuBytes -= t.bytes;
+        c->gpu.clear();
+    }
+
     const Rect view = cam.visible();
     const double z = cam.zoom();
-    const int target = levelFor(z);
-    const int base = std::min(baseLevel(c), target);
     c->zoom = z;
-    c->level = target;
     int first = 0, last = -1;
     if (cam.paged() && c->layout.count() > 0) {
         // Only the spread read, even where the screen shows past its edges.
@@ -1067,50 +1126,89 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         c->layout.pagesIn(view, &first, &last);
     }
     c->firstVisible = cam.page();
+    {
+        std::vector<int> shown;
+        for (int i = first; i <= last; ++i) shown.push_back(i);
+        c->pageStore->want(shown);  // links, comments and text of the pages on screen
+        std::lock_guard<std::mutex> lock(c->shownMutex);
+        c->shownPages = std::unordered_set<int>(shown.begin(), shown.end());
+    }
+
+    // Tell the view what the screen shows and where it is going.
+    if (c->view) {
+        lp_viewport vp;
+        lp_viewport_init(&vp);
+        // The whole screen, also paged where it shows the edges of the neighbours: the view sizes the target
+        // area from it.
+        vp.x = view.x, vp.y = view.y, vp.width = view.w, vp.height = view.h;
+        vp.scale = z;
+        vp.vx = cam.velocityX();
+        vp.vy = cam.velocityY();
+        if (!still) vp.flags |= LP_VIEWPORT_MOVING;
+        const double onwards = c->layout.rightToLeft() ? -1 : 1;
+        if (cam.paged() && c->layout.count() > 0 && still) {
+            // At rest the next spread is the likely next screen: sharp at the fit it opens at, so that a turn
+            // shows final content at once.
+            const int ns = c->layout.spreadOf(first) + 1;
+            if (ns < c->layout.spreadCount()) {
+                const Rect& sr = c->layout.spread(ns);
+                const bool atFit = z <= cam.fitPageZoom() * 1.001;
+                vp.target_x = sr.x + sr.w / 2;
+                vp.target_y = sr.y + sr.h / 2;
+                vp.target_scale = atFit ? std::min(cam.viewWidth() / sr.w, cam.viewHeight() / sr.h) : z;
+                if (!atFit) {  // zoomed: the screen a turn lands on, the start of the next spread
+                    vp.target_x = (onwards > 0 ? sr.x : sr.right()) + onwards * view.w / 2;
+                    vp.target_y = sr.y + view.h / 2;
+                }
+            }
+        } else if (still && c->layout.horizontal()) {
+            vp.vx = onwards * 1e-3;  // ahead means across, not down
+        }
+        lp_view_update(c->view, &vp);
+    }
+    takeEvicted(c);
+    bool more = false;
+    size_t uploaded = uploadTiles(c, kUploadBudgetMs, &more);
+
+    std::vector<lp_view_draw> list;
+    uint32_t state = 0;
+    auto readList = [&] {
+        state = 0;
+        list.clear();
+        if (!c->view) return;
+        const int n = lp_view_draw_list(c->view, nullptr, 0, &state);
+        list.resize(size_t(std::max(0, n)));
+        if (n > 0) list.resize(size_t(lp_view_draw_list(c->view, list.data(), n, &state)));
+    };
+    readList();
+    bool complete = !c->view || (state & LP_VIEW_COMPLETE) != 0;
+    if (epaper && still && !complete) {
+        // E-paper at rest, page not final yet: nothing moves, so upload more, but only until the screen is
+        // complete and within a bounded time.
+        const auto waitStart = std::chrono::steady_clock::now();
+        while (!complete && msSince(waitStart) < kWaitUploadBudgetMs) {
+            const size_t n = uploadTiles(c, 4, &more);
+            if (n == 0) break;
+            uploaded += n;
+            readList();
+            complete = (state & LP_VIEW_COMPLETE) != 0;
+        }
+    }
+    if (complete && !c->stale.empty()) {
+        if (c->backend)
+            for (GpuTile& t : c->stale) c->backend->destroyTexture(t.texture);
+        c->stale.clear();
+    }
+    lp_view_stats vs;
+    lp_view_stats_init(&vs);
+    if (c->view) lp_view_get_stats(c->view, &vs);
+    c->level = vs.level;
 
     auto toScreen = [&](const Rect& r, int* x, int* y, int* w, int* h) {
         const double x0 = std::round((r.x - view.x) * z), y0 = std::round((r.y - view.y) * z);
         const double x1 = std::round((r.right() - view.x) * z), y1 = std::round((r.bottom() - view.y) * z);
         *x = int(x0), *y = int(y0), *w = int(x1 - x0), *h = int(y1 - y0);
     };
-
-    std::vector<TileKey> wanted;
-    std::vector<std::pair<double, TileKey>> sharp;
-    const double cxDoc = view.x + view.w / 2, cyDoc = view.y + view.h / 2;
-    auto addTiles = [&](int page, int lvl, const Rect& area, std::vector<std::pair<double, TileKey>>& outv) {
-        const Rect& pr = c->layout.page(page);
-        const PageGrid g = pageGrid(c->pages[size_t(page)].box, pr.w, pr.h, lvl, T);
-        const int tx0 = std::max(0, int(std::floor((area.x - pr.x) * g.scaleX / T)));
-        const int ty0 = std::max(0, int(std::floor((area.y - pr.y) * g.scaleY / T)));
-        const int tx1 = std::min(g.columns - 1, int(std::floor((area.right() - pr.x) * g.scaleX / T)));
-        const int ty1 = std::min(g.rows - 1, int(std::floor((area.bottom() - pr.y) * g.scaleY / T)));
-        for (int ty = ty0; ty <= ty1; ++ty)
-            for (int tx = tx0; tx <= tx1; ++tx) {
-                const Rect r = tileRect(pr, g, tx, ty, T);
-                const double d = std::hypot(r.x + r.w / 2 - cxDoc, r.y + r.h / 2 - cyDoc);
-                outv.push_back({d, TileKey{page, lvl, tx, ty}});
-            }
-    };
-    // Sharp tiles on screen, nearest the centre first. The screen is complete when all are on the GPU.
-    for (int i = first; i <= last; ++i) addTiles(i, target, view, sharp);
-    std::sort(sharp.begin(), sharp.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    auto allSharp = [&] {
-        for (auto& [d, k] : sharp)
-            if (!c->gpu.count(k)) return false;
-        return true;
-    };
-    bool complete = allSharp();
-    if (epaper && still && !complete) {
-        // E-paper at rest, page not final yet: nothing moves, so upload more, but only until the screen is
-        // complete and within a bounded time (workers keep finishing prefetch tiles meanwhile).
-        const auto waitStart = std::chrono::steady_clock::now();
-        while (!complete && msSince(waitStart) < kWaitUploadBudgetMs) {
-            const size_t n = uploadTiles(c, 4);
-            if (n == 0) break;
-            uploaded += n;
-            complete = allSharp();
-        }
-    }
 
     // Should this frame reach the screen, and how?
     const ViewKey key{view.x, view.y, z, cam.viewWidth(), cam.viewHeight(), cam.page(), cam.paged()};
@@ -1205,30 +1303,30 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         waitMs = msSince(beginStart);
         c->backend->setTone(1.f + kDarknessGamma * display.text_darkness, display.saturation);
     }
-    std::vector<std::pair<TileKey, uint32_t>> drawList;
     std::vector<std::pair<Rect, bool>> highlights;
-    for (int i = first; i <= last; ++i) {
+    if (present && c->backend) {
+        int x, y, w, h;
+        for (int i = first; i <= last; ++i) {
+            toScreen(c->layout.page(i), &x, &y, &w, &h);
+            c->backend->fillRect(x, y, w, h, kPaper);
+        }
+        // Tiles from before a change of how pages are drawn, then what the view lists, bottom to top.
+        auto shown = [&](const GpuTile& t) { return t.page >= first && t.page <= last && t.area.intersects(view); };
+        for (const GpuTile& t : c->stale) {
+            if (!shown(t)) continue;
+            toScreen(t.area, &x, &y, &w, &h);
+            c->backend->drawTexture(t.texture, x, y, w, h);
+        }
+        for (const lp_view_draw& d : list) {
+            auto it = c->gpu.find(d.id);
+            if (it == c->gpu.end() || !shown(it->second)) continue;
+            toScreen(Rect{d.x, d.y, d.width, d.height}, &x, &y, &w, &h);
+            c->backend->drawTexture(it->second.texture, x, y, w, h);
+        }
+    }
+    for (int i = first; i <= last && present && c->backend; ++i) {
         const Rect& pr = c->layout.page(i);
         int x, y, w, h;
-        toScreen(pr, &x, &y, &w, &h);
-        if (present && c->backend) c->backend->fillRect(x, y, w, h, kPaper);
-        // Everything cached for this page that is on screen, coarse first so that sharper tiles cover it.
-        drawList.clear();
-        for (auto& [k, t] : c->gpu) {
-            if (k.page != i || k.level > target + 2) continue;
-            const PageGrid g = pageGrid(c->pages[size_t(i)].box, pr.w, pr.h, k.level, T);
-            if (!tileRect(pr, g, k.tx, k.ty, T).intersects(view)) continue;
-            t.lastFrame = c->frame;
-            drawList.push_back({k, t.texture});
-        }
-        if (!present || !c->backend) continue;
-        std::stable_sort(drawList.begin(), drawList.end(),
-                         [](const auto& a, const auto& b) { return a.first.level < b.first.level; });
-        for (const auto& [k, tex] : drawList) {
-            const PageGrid g = pageGrid(c->pages[size_t(i)].box, pr.w, pr.h, k.level, T);
-            toScreen(tileRect(pr, g, k.tx, k.ty, T), &x, &y, &w, &h);
-            c->backend->drawTexture(tex, x, y, w, h);
-        }
         c->search->onPage(i, &highlights);
         for (const auto& [f, current] : highlights) {
             toScreen(onPage(pr, f), &x, &y, &w, &h);
@@ -1273,103 +1371,10 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         ++c->presents;
     }
 
-    // Wanted tiles: fallbacks of the visible pages, sharp tiles on screen, then what comes next.
-    for (int i = first; i <= last; ++i) {
-        std::vector<std::pair<double, TileKey>> b;
-        addTiles(i, base, c->layout.page(i), b);
-        for (auto& [d, k] : b) wanted.push_back(k);
-    }
-    for (auto& [d, k] : sharp) wanted.push_back(k);
-    {
-        std::lock_guard<std::mutex> lock(c->shownMutex);
-        c->shownTiles = wanted;
-        c->shownPages.clear();
-        for (int i = first; i <= last; ++i) c->shownPages.insert(i);
-    }
-    std::vector<std::pair<double, TileKey>> pre;
-    if (cam.paged() && c->layout.count() > 0) {
-        // The rest of a zoomed spread, then the next and previous spreads, so that turns show at once.
-        // A spread of another size opens at its own fit, so at the level of that fit.
-        const int p = cam.page();
-        const int s = c->layout.spreadOf(p);
-        const bool atFit = z <= cam.fitPageZoom() * 1.001;
-        const bool rtl = c->layout.rightToLeft();
-        if (still && !atFit) {
-            // A zoomed spread: the screens around this one (the next steps in reading order), not all of it,
-            // which at a deep zoom is hundreds of tiles.
-            const Rect around{view.x - view.w, view.y - view.h, view.w * 3, view.h * 3};
-            for (int i = p; i <= last; ++i) addTiles(i, target, around, pre);
-        }
-        for (int ns : {s + 1, s - 1}) {
-            if (ns < 0 || ns >= c->layout.spreadCount()) continue;
-            const Rect& sr = c->layout.spread(ns);
-            const int level = atFit ? levelFor(std::min(cam.viewWidth() / sr.w, cam.viewHeight() / sr.h)) : target;
-            // Zoomed: only the screen a turn lands on (the start of the next spread, the end of the previous
-            // one), not the whole spread at this zoom.
-            const bool next = ns > s;
-            const double lx = next == rtl ? sr.x : sr.right() - view.w;
-            const Rect landing{lx, next ? sr.y : sr.bottom() - view.h, view.w, view.h};
-            for (int n = c->layout.spreadFirst(ns); n <= c->layout.spreadLast(ns); ++n) {
-                const Rect& nr = c->layout.page(n);
-                addTiles(n, std::min(base, level), nr, pre);
-                if (!still) continue;
-                addTiles(n, level, atFit ? nr : landing, pre);
-            }
-        }
-    } else {
-        // One screen ahead in the direction of travel (onwards in reading order when at rest).
-        Rect ahead = view;
-        if (!c->layout.horizontal()) {
-            ahead.y += (cam.velocityY() < 0 ? -1 : 1) * view.h;
-        } else {
-            const double v = cam.velocityX();
-            const double onwards = c->layout.rightToLeft() ? -1 : 1;
-            ahead.x += (v != 0 ? (v < 0 ? -1 : 1) : onwards) * view.w;
-        }
-        int pf0 = 0, pf1 = -1;
-        c->layout.pagesIn(ahead, &pf0, &pf1);
-        for (int i = pf0; i <= pf1; ++i) {
-            addTiles(i, base, c->layout.page(i), pre);
-            if (!animating) addTiles(i, target, ahead, pre);
-        }
-    }
-    for (auto& [d, k] : pre) wanted.push_back(k);
-    // Mark cached tiles that are wanted as used, so that eviction keeps them; ask only for the rest, once each.
-    std::vector<TileKey> missing;
-    std::unordered_set<TileKey, TileKeyHash> seen;
-    const uint64_t content = c->scheduler->content();
-    for (const TileKey& k : wanted) {
-        if (!seen.insert(k).second) continue;
-        auto it = c->gpu.find(k);
-        if (it != c->gpu.end()) it->second.lastFrame = c->frame;
-        // Out of date (a layer changed): shown meanwhile, asked for again.
-        if (it == c->gpu.end() || it->second.content != content) missing.push_back(k);
-    }
-    if (c->gpuTrimWanted.exchange(false)) {
-        // Memory pressure: only the screen's tiles stay on the GPU; prefetch comes again when needed.
-        const size_t shown = wanted.size() - pre.size();
-        std::unordered_set<TileKey, TileKeyHash> keep(wanted.begin(), wanted.begin() + long(shown));
-        for (auto it = c->gpu.begin(); it != c->gpu.end();) {
-            if (keep.count(it->first)) {
-                ++it;
-                continue;
-            }
-            if (c->backend) c->backend->destroyTexture(it->second.texture);
-            c->gpuBytes -= it->second.bytes;
-            it = c->gpu.erase(it);
-        }
-        c->lastWanted.clear();
-    }
-    if (missing != c->lastWanted) {
-        c->scheduler->submit(missing);
-        c->lastWanted = missing;
-    }
-    evict(c);
-
     if (present) noteInterval(c, frameTimeNs, animating || (epaper && !still));
     publishStats(c, present ? float(std::max(0.0, msSince(start) - waitMs)) : -1.f);
     if (!epaper) again = animating;
-    unsigned r = (again || c->scheduler->hasCompleted()) ? LPR_DRAW_AGAIN : 0u;
+    unsigned r = (again || more) ? LPR_DRAW_AGAIN : 0u;
     if (present) r |= LPR_DRAW_PRESENT | (unsigned(update) << 2);
     return r;
 }
@@ -1391,14 +1396,23 @@ namespace lpr::canvas {
 void attachBackend(lpr_canvas* c, std::unique_ptr<Backend> backend) {
     c->backend = std::move(backend);
     c->gpu.clear();
+    c->stale.clear();
     c->gpuBytes = 0;
-    c->lastWanted.clear();
+    c->viewRecreate = true;
 }
 
 void waitIdle(lpr_canvas* c) {
-    // Also idle when the workers wait for uploads: only the next draw can let them go on.
-    while ((c->scheduler->queued() > 0 && !c->scheduler->paused()) || c->scheduler->rendering() > 0)
+    // Also idle when the remaining work is held back (by the memory budget): only a draw can let it go on.
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(c->docMutex);
+            lp_view_stats vs;
+            lp_view_stats_init(&vs);
+            if (c->view) lp_view_get_stats(c->view, &vs);
+            if (vs.queued - vs.held_back <= 0 && vs.rendering == 0 && c->pageStore->idle()) return;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
 }
 
 }  // namespace lpr::canvas
@@ -1540,7 +1554,7 @@ int lpr_canvas_select_at(lpr_canvas* c, float x, float y) {
         std::lock_guard<std::mutex> lock(c->inputMutex);
         const int page = pageAtScreen(c, x, y);
         if (page < 0) return 0;
-        lp_text* text = c->scheduler->pageText(page);
+        lp_text* text = c->pageStore->pageText(page);
         if (!text) return 0;
         double px, py;
         screenToPage(c, page, x, y, &px, &py);
@@ -1687,7 +1701,7 @@ void lpr_canvas_set_layer_visible(lpr_canvas* c, int layer, int visible) {
         std::lock_guard<std::mutex> lock(c->docMutex);
         if (!c->layers || layer < 0 || layer >= lp_layers_count(c->layers)) return;
         if (lp_layers_set_visible(c->layers, layer, visible ? 1 : 0) != LP_OK) return;
-        c->scheduler->refresh();
+        c->viewRenderDirty = true;  // the view draws again; the old tiles show meanwhile
         c->refreshWanted = true;
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
@@ -1698,7 +1712,7 @@ void lpr_canvas_reset_layers(lpr_canvas* c) {
     {
         std::lock_guard<std::mutex> lock(c->docMutex);
         if (!c->layers || lp_layers_apply_config(c->layers, -1) != LP_OK) return;
-        c->scheduler->refresh();
+        c->viewRenderDirty = true;  // the view draws again; the old tiles show meanwhile
         c->refreshWanted = true;
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
