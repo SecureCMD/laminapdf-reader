@@ -26,6 +26,9 @@ class ReaderSettings(context: Context) {
     var spreads by intPref("spreads", SPREADS_NONE)
     var horizontal by boolPref("horizontal", false)
     var rightToLeft by boolPref("right_to_left", false)
+    var searchMatchCase by boolPref("search_match_case", false)
+    var searchWholeWords by boolPref("search_whole_words", false)
+    var searchIgnoreAccents by boolPref("search_ignore_accents", true)
 
     /** E-paper mode in effect: detected, or forced either way. */
     val epaper: Boolean

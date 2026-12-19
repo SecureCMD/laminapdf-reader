@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -322,6 +323,74 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeStats(JNIEnv
                         s.settle_ms_last};
     const jsize n = jsize(sizeof v / sizeof v[0]);
     if (env->GetArrayLength(out) >= n) env->SetFloatArrayRegion(out, 0, n, v);
+}
+
+namespace {
+
+jbyteArray bytes(JNIEnv* env, const char* data, size_t n) {
+    jbyteArray out = env->NewByteArray(jsize(n));
+    if (out) env->SetByteArrayRegion(out, 0, jsize(n), reinterpret_cast<const jbyte*>(data));
+    return out;
+}
+
+}  // namespace
+
+// The address of the last tapped link as UTF-8, or null.
+JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeTakeLink(JNIEnv* env, jobject, jlong h) {
+    const size_t need = lpr_canvas_take_link(bridge(h)->canvas, nullptr, 0);
+    if (need == 0) return nullptr;
+    std::string uri(need + 1, '\0');
+    lpr_canvas_take_link(bridge(h)->canvas, uri.data(), uri.size());
+    uri.resize(std::strlen(uri.c_str()));
+    return bytes(env, uri.data(), uri.size());
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearch(JNIEnv* env, jobject, jlong h,
+                                                                           jbyteArray query, jboolean matchCase,
+                                                                           jboolean wholeWords, jboolean accents) {
+    const jsize n = env->GetArrayLength(query);
+    std::string q(size_t(n), '\0');
+    env->GetByteArrayRegion(query, 0, n, reinterpret_cast<jbyte*>(q.data()));
+    lpr_search_options o;
+    lpr_search_options_init(&o);
+    o.match_case = matchCase ? 1 : 0;
+    o.whole_word = wholeWords ? 1 : 0;
+    o.match_diacritics = accents ? 0 : 1;
+    lpr_canvas_search(bridge(h)->canvas, q.c_str(), &o);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearchClear(JNIEnv*, jobject, jlong h) {
+    lpr_canvas_search_clear(bridge(h)->canvas);
+}
+
+// active, done, count, pages searched, current.
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearchState(JNIEnv* env, jobject, jlong h,
+                                                                                jintArray out) {
+    lpr_search_state s;
+    lpr_search_state_init(&s);
+    lpr_canvas_search_state(bridge(h)->canvas, &s);
+    const jint v[] = {s.active, s.done, s.count, s.pages_searched, s.current};
+    if (env->GetArrayLength(out) >= 5) env->SetIntArrayRegion(out, 0, 5, v);
+}
+
+// The snippet of a match as UTF-8 (null when there is no such match); page, match offset and length in bytes.
+JNIEXPORT jbyteArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearchGet(JNIEnv* env, jobject, jlong h,
+                                                                                    jint index, jintArray out) {
+    lpr_search_match m;
+    lpr_search_match_init(&m);
+    if (lpr_canvas_search_get(bridge(h)->canvas, index, &m) != LPR_OK) return nullptr;
+    const jint v[] = {m.page, m.match_offset, m.match_length};
+    if (env->GetArrayLength(out) >= 3) env->SetIntArrayRegion(out, 0, 3, v);
+    return bytes(env, m.snippet, std::strlen(m.snippet));
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearchShow(JNIEnv*, jobject, jlong h, jint index) {
+    lpr_canvas_search_show(bridge(h)->canvas, index);
+}
+
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearchStep(JNIEnv*, jobject, jlong h,
+                                                                               jint direction) {
+    return lpr_canvas_search_step(bridge(h)->canvas, direction);
 }
 
 }  // extern "C"

@@ -26,6 +26,9 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     /** The page read changed (0-based), by input or a command. */
     var onPage: ((Int) -> Unit)? = null
 
+    /** A link to a web address or e-mail was tapped: take it with [takeLink]. */
+    var onLink: (() -> Unit)? = null
+
     fun open(fd: Int): Int = nativeOpenFd(handle, fd)
     val pageCount: Int get() = nativePageCount(handle)
 
@@ -52,6 +55,40 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
 
     /** A point of a page (y from its top, 0..1 of its height) at the top of the screen; paged, the page. */
     fun goTo(page: Int, y: Float) = nativeGoTo(handle, page, y)
+
+    /** The address of the last tapped link, once. */
+    fun takeLink(): String? = synchronized(life) {
+        if (handle == 0L) null else nativeTakeLink(handle)?.let { String(it, Charsets.UTF_8) }
+    }
+
+    /** Searches the document from the page being read; the matches come while it runs ([searchState]). */
+    fun search(query: String, matchCase: Boolean, wholeWords: Boolean, ignoreAccents: Boolean) = synchronized(life) {
+        if (handle != 0L) nativeSearch(handle, query.toByteArray(Charsets.UTF_8), matchCase, wholeWords, ignoreAccents)
+    }
+
+    fun clearSearch() = synchronized(life) { if (handle != 0L) nativeSearchClear(handle) }
+
+    fun searchState(): SearchState = synchronized(life) {
+        val v = IntArray(5)
+        if (handle != 0L) nativeSearchState(handle, v)
+        SearchState(v[0] != 0, v[1] != 0, v[2], v[3], if (handle != 0L) v[4] else -1)
+    }
+
+    fun searchMatch(index: Int): SearchMatch? = synchronized(life) {
+        if (handle == 0L) return null
+        val v = IntArray(3)
+        val b = nativeSearchGet(handle, index, v) ?: return null
+        val a = v[1].coerceIn(0, b.size)
+        val e = (v[1] + v[2]).coerceIn(a, b.size)
+        SearchMatch(
+            index, v[0],
+            String(b, 0, a, Charsets.UTF_8), String(b, a, e - a, Charsets.UTF_8), String(b, e, b.size - e, Charsets.UTF_8),
+        )
+    }
+
+    fun showMatch(index: Int) = synchronized(life) { if (handle != 0L) nativeSearchShow(handle, index) }
+
+    fun stepMatch(direction: Int): Int = synchronized(life) { if (handle != 0L) nativeSearchStep(handle, direction) else -1 }
 
     /** The open document's outline (empty when it has none). Off the main thread: it waits for a frame. */
     fun outline(): Outline = synchronized(life) {
@@ -135,6 +172,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         when (kind) {
             EVENT_MENU -> onMenu?.invoke()
             EVENT_PAGE -> onPage?.invoke(value)
+            EVENT_LINK -> onLink?.invoke()
         }
     }
 
@@ -163,6 +201,13 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private external fun nativeStats(handle: Long, out: FloatArray)
     private external fun nativeGoTo(handle: Long, page: Int, y: Float)
     private external fun nativeOutline(handle: Long): Long
+    private external fun nativeTakeLink(handle: Long): ByteArray?
+    private external fun nativeSearch(handle: Long, query: ByteArray, matchCase: Boolean, wholeWords: Boolean, accents: Boolean)
+    private external fun nativeSearchClear(handle: Long)
+    private external fun nativeSearchState(handle: Long, out: IntArray)
+    private external fun nativeSearchGet(handle: Long, index: Int, out: IntArray): ByteArray?
+    private external fun nativeSearchShow(handle: Long, index: Int)
+    private external fun nativeSearchStep(handle: Long, direction: Int): Int
     private external fun nativeOutlineCurrent(handle: Long, outline: Long): Int
 
     companion object {
@@ -181,6 +226,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
 
         private const val EVENT_MENU = 1
         private const val EVENT_PAGE = 2
+        private const val EVENT_LINK = 3
 
         @JvmStatic private external fun nativeOutlineClose(outline: Long)
         @JvmStatic private external fun nativeOutlineStrings(outline: Long, labels: Boolean): Array<ByteArray>
@@ -226,3 +272,7 @@ class Outline internal constructor(handle: Long, val items: List<OutlineItem>) :
         val EMPTY = Outline(0L, emptyList())
     }
 }
+
+data class SearchState(val active: Boolean, val done: Boolean, val count: Int, val pagesSearched: Int, val current: Int)
+
+data class SearchMatch(val index: Int, val page: Int, val before: String, val match: String, val after: String)

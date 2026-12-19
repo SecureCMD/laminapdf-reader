@@ -1047,6 +1047,7 @@ TEST_CASE("a tap on a link goes to its page, and a web link asks the shell") {
     CHECK(!f.events.empty());
     CHECK_EQ(f.events.back().first, int(LPR_EVENT_LINK));
     char buf[64];
+    CHECK_EQ(lpr_canvas_take_link(f.canvas, nullptr, 0), size_t(21));  // measured, kept
     CHECK_EQ(lpr_canvas_take_link(f.canvas, buf, sizeof buf), size_t(21));
     CHECK_EQ(std::string(buf), std::string("https://example.org/a"));
     CHECK_EQ(lpr_canvas_take_link(f.canvas, buf, sizeof buf), size_t(0));  // taken

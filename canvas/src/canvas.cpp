@@ -1125,6 +1125,7 @@ size_t lpr_canvas_take_link(lpr_canvas* c, char* buf, size_t cap) {
     std::string uri;
     {
         std::lock_guard<std::mutex> lock(c->linkMutex);
+        if (!buf || cap == 0) return c->pendingUri.size();  // only measuring: kept
         uri.swap(c->pendingUri);
     }
     if (buf && cap > 0) {

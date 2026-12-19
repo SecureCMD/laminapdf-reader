@@ -102,8 +102,9 @@ void lpr_canvas_go_to(lpr_canvas* canvas, int page, float y);
 /* A tap on a link follows it: a place in the document is shown at once (LPR_EVENT_PAGE when the page
    changes); a web address or e-mail sends LPR_EVENT_LINK, and the shell asks before opening it. Links to
    other files, launches and scripts are not followed. */
-/* The address of the last tapped link (UTF-8, NUL-terminated, cut to cap) and forgets it. Returns the bytes
-   it needs without the NUL; 0 when there is none. */
+/* The address of the last tapped link (UTF-8, NUL-terminated, cut to cap), forgotten once copied; with buf
+   NULL or cap 0 it is only measured and kept. Returns the bytes it needs without the NUL; 0 when there is
+   none. */
 size_t lpr_canvas_take_link(lpr_canvas* canvas, char* buf, size_t cap);
 
 /* ---- search (any thread) --------------------------------------------------------------------------- */
