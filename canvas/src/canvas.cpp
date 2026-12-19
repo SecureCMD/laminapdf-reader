@@ -1172,7 +1172,12 @@ lpr_status lpr_canvas_search(lpr_canvas* c, const char* query, const lpr_search_
         std::vector<lp_page_box> boxes;
         boxes.reserve(c->pages.size());
         for (const PageSpec& p : c->pages) boxes.push_back(p.box);
-        c->search->start(c->doc, std::move(boxes), query, so);
+        int from;
+        {
+            std::lock_guard<std::mutex> input(c->inputMutex);
+            from = c->camera.page();
+        }
+        c->search->start(c->doc, std::move(boxes), query, so, from);
     }
     {
         std::lock_guard<std::mutex> input(c->inputMutex);

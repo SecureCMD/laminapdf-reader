@@ -29,7 +29,7 @@ Search::~Search() {
 }
 
 void Search::start(lp_document* doc, std::vector<lp_page_box> boxes, const std::string& query,
-                   const lp_search_options& options) {
+                   const lp_search_options& options, int fromPage) {
     stop();
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -38,8 +38,8 @@ void Search::start(lp_document* doc, std::vector<lp_page_box> boxes, const std::
     }
     cancel_ = false;
     pagesSearched_ = 0;
-    worker_ = std::thread([this, doc, boxes = std::move(boxes), query, options]() mutable {
-        run(doc, std::move(boxes), std::move(query), options);
+    worker_ = std::thread([this, doc, boxes = std::move(boxes), query, options, fromPage]() mutable {
+        run(doc, std::move(boxes), std::move(query), options, fromPage);
     });
 }
 
@@ -48,19 +48,32 @@ void Search::stop() {
     if (worker_.joinable()) worker_.join();
     std::lock_guard<std::mutex> lock(m_);
     matches_.clear();
+    byPage_.clear();
     current_ = -1;
     done_ = false;
     active_ = false;
     pagesSearched_ = 0;
 }
 
-void Search::run(lp_document* doc, std::vector<lp_page_box> boxes, std::string query, lp_search_options options) {
+void Search::run(lp_document* doc, std::vector<lp_page_box> boxes, std::string query, lp_search_options options,
+                 int fromPage) {
+    const int n = int(boxes.size());
+    const int from = n > 0 ? std::clamp(fromPage, 0, n - 1) : 0;
+    auto flush = [this](std::vector<SearchMatch>& found) {
+        std::lock_guard<std::mutex> lock(m_);
+        for (auto& m : found) {
+            byPage_[m.page].push_back(int(matches_.size()));
+            matches_.push_back(std::move(m));
+        }
+        found.clear();
+    };
     auto lastNotify = std::chrono::steady_clock::now();
     std::vector<SearchMatch> found;
     std::vector<lp_quad> quads;
     std::string snippet;
     int total = 0;
-    for (int p = 0; p < int(boxes.size()) && !cancel_ && total < kMaxMatches; ++p) {
+    for (int k = 0; k < n && !cancel_ && total < kMaxMatches; ++k) {
+        const int p = (from + k) % n;
         lp_load_options lo;
         lp_load_options_init(&lo);
         lo.annotations = LP_ANNOTS_NONE;
@@ -80,9 +93,9 @@ void Search::run(lp_document* doc, std::vector<lp_page_box> boxes, std::string q
                                 &m.length);
                 snippet.resize(need);
                 m.snippet = snippet;
-                const int n = lp_text_selection(text, index, count, nullptr, 0);
-                quads.resize(size_t(std::max(0, n)));
-                lp_text_selection(text, index, count, quads.data(), n);
+                const int lines = lp_text_selection(text, index, count, nullptr, 0);
+                quads.resize(size_t(std::max(0, lines)));
+                lp_text_selection(text, index, count, quads.data(), lines);
                 for (const lp_quad& q : quads) m.rects.push_back(quadFraction(boxes[size_t(p)], q));
                 found.push_back(std::move(m));
                 ++total;
@@ -91,22 +104,18 @@ void Search::run(lp_document* doc, std::vector<lp_page_box> boxes, std::string q
         }
         if (text) lp_text_close(text);
         if (page) lp_page_close(page);
-        pagesSearched_ = p + 1;
+        pagesSearched_ = k + 1;
         const auto now = std::chrono::steady_clock::now();
         if (now - lastNotify >= kNotifyEvery) {  // new matches, or progress through the pages
-            {
-                std::lock_guard<std::mutex> lock(m_);
-                for (auto& m : found) matches_.push_back(std::move(m));
-            }
-            found.clear();
+            flush(found);
             lastNotify = now;
             if (changed_) changed_();
         }
     }
     if (cancel_) return;
+    flush(found);
     {
         std::lock_guard<std::mutex> lock(m_);
-        for (auto& m : found) matches_.push_back(std::move(m));
         done_ = true;
     }
     if (changed_) changed_();
@@ -146,21 +155,19 @@ bool Search::get(int index, SearchMatch* out) const {
 
 int Search::firstFrom(int page) const {
     std::lock_guard<std::mutex> lock(m_);
-    if (matches_.empty()) return -1;
-    auto it = std::lower_bound(matches_.begin(), matches_.end(), page,
-                               [](const SearchMatch& m, int p) { return m.page < p; });
-    return it == matches_.end() ? 0 : int(it - matches_.begin());
+    if (byPage_.empty()) return -1;
+    auto it = byPage_.lower_bound(page);
+    if (it == byPage_.end()) it = byPage_.begin();
+    return it->second.front();
 }
 
 void Search::onPage(int page, std::vector<std::pair<Rect, bool>>* out) const {
     out->clear();
     std::lock_guard<std::mutex> lock(m_);
-    auto it = std::lower_bound(matches_.begin(), matches_.end(), page,
-                               [](const SearchMatch& m, int p) { return m.page < p; });
-    for (; it != matches_.end() && it->page == page; ++it) {
-        const bool cur = int(it - matches_.begin()) == current_;
-        for (const Rect& r : it->rects) out->push_back({r, cur});
-    }
+    auto it = byPage_.find(page);
+    if (it == byPage_.end()) return;
+    for (int i : it->second)
+        for (const Rect& r : matches_[size_t(i)].rects) out->push_back({r, i == current_});
 }
 
 }  // namespace lpr::canvas

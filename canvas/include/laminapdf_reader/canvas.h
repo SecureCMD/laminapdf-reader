@@ -116,9 +116,10 @@ typedef struct lpr_search_options {
 } lpr_search_options;
 
 void lpr_search_options_init(lpr_search_options* options);
-/* Searches the open document for query (UTF-8) on a worker thread, page by page in order; replaces any
-   search. Matches are highlighted on the pages as they are found. options may be NULL. The shell reads the
-   progress with lpr_canvas_search_state while it runs (there is no event). */
+/* Searches the open document for query (UTF-8) on a worker thread, from the page being read to the end and
+   then from the first page round to it; matches are numbered in that order. Replaces any search. Matches are
+   highlighted on the pages as they are found. options may be NULL. The shell reads the progress with
+   lpr_canvas_search_state while it runs (there is no event). */
 lpr_status lpr_canvas_search(lpr_canvas* canvas, const char* query, const lpr_search_options* options);
 /* Stops the search and removes its highlights. Opening another document does it too. */
 void lpr_canvas_search_clear(lpr_canvas* canvas);

@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -28,7 +29,8 @@ struct SearchMatch {
     std::vector<Rect> rects;     // fractions of the displayed page, one per line
 };
 
-// Finds text in a whole document on a worker thread, page by page in order, and keeps the matches.
+// Finds text in a whole document on a worker thread, page by page from a starting page to the end and then
+// from the first page round to it, and keeps the matches in that order.
 class Search {
 public:
     // changed: matches were added or the search ended; called on the worker thread.
@@ -39,7 +41,7 @@ public:
 
     // Replaces any search. The document must stay open until stop() returns.
     void start(lp_document* doc, std::vector<lp_page_box> boxes, const std::string& query,
-               const lp_search_options& options);
+               const lp_search_options& options, int fromPage);
     // Ends the worker (waits for it) and forgets the matches.
     void stop();
 
@@ -57,11 +59,13 @@ public:
     void onPage(int page, std::vector<std::pair<Rect, bool>>* out) const;
 
 private:
-    void run(lp_document* doc, std::vector<lp_page_box> boxes, std::string query, lp_search_options options);
+    void run(lp_document* doc, std::vector<lp_page_box> boxes, std::string query, lp_search_options options,
+             int fromPage);
 
     std::function<void()> changed_;
     mutable std::mutex m_;
-    std::vector<SearchMatch> matches_;  // in page order
+    std::vector<SearchMatch> matches_;        // in search order
+    std::map<int, std::vector<int>> byPage_;  // page -> indices in matches_
     int current_ = -1;
     bool done_ = false, active_ = false;
     std::atomic<bool> cancel_{false};

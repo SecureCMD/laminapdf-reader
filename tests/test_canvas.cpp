@@ -992,6 +992,18 @@ TEST_CASE("search finds text on every page, highlights it and steps through it")
     lpr_canvas_refresh(f.canvas, 0);
     lpr_canvas_draw(f.canvas, t);
     CHECK(f.rec->blends >= 1);
+    // Started from page 3, the matches come from there on, then round from the first page.
+    lpr_canvas_search_clear(f.canvas);
+    lpr_canvas_go_to_page(f.canvas, 3);
+    CHECK_EQ(lpr_canvas_search(f.canvas, "needle", nullptr), LPR_OK);
+    s = searchUntilDone(f.canvas);
+    CHECK_EQ(s.count, 3);
+    CHECK_EQ(lpr_canvas_search_get(f.canvas, 0, &m), LPR_OK);
+    CHECK_EQ(m.page, 4);
+    CHECK_EQ(lpr_canvas_search_get(f.canvas, 2, &m), LPR_OK);
+    CHECK_EQ(m.page, 1);
+    CHECK_EQ(lpr_canvas_search_step(f.canvas, 1), 0);  // the first from the page being read
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 4);
     // Case matters when asked.
     lpr_search_options o;
     lpr_search_options_init(&o);
