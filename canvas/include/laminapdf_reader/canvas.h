@@ -132,6 +132,29 @@ void lpr_canvas_selection(lpr_canvas* canvas, lpr_selection* out);
    bytes it needs without the NUL; 0 when nothing is selected. */
 size_t lpr_canvas_selection_text(lpr_canvas* canvas, char* buf, size_t cap);
 
+/* ---- layers (optional content; UI thread) ---------------------------------------------------------- */
+
+/* The layer panel as the document presents it: rows of layers and labels, nested. 0 when the document has no
+   layers. A change is drawn at once; the pages being shown stay on screen until their new tiles come. */
+int lpr_canvas_layer_rows(lpr_canvas* canvas);
+
+typedef struct lpr_layer_row {
+    uint32_t size;
+    int layer; /* the layer, for lpr_canvas_set_layer_visible; -1 for a label                     */
+    int depth; /* nesting, 0 at the top                                                           */
+    int visible;
+    int locked;     /* the document asks not to let the user change it                                  */
+    char name[128]; /* UTF-8, cut at a character                                                       */
+} lpr_layer_row;
+
+void lpr_layer_row_init(lpr_layer_row* row);
+/* Returns 1 when the row exists. */
+int lpr_canvas_layer_row(lpr_canvas* canvas, int row, lpr_layer_row* out);
+/* Turning a layer on may turn off others of its radio-button groups. */
+void lpr_canvas_set_layer_visible(lpr_canvas* canvas, int layer, int visible);
+/* Back to the document's default visibility. */
+void lpr_canvas_reset_layers(lpr_canvas* canvas);
+
 /* ---- search (any thread) --------------------------------------------------------------------------- */
 
 typedef struct lpr_search_options {

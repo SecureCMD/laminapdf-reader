@@ -87,7 +87,19 @@ Scheduler::~Scheduler() {
     for (std::thread& t : threads_) t.join();
 }
 
-void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages) {
+void Scheduler::refresh() {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        ++content_;
+        // Tiles finished or drawing with the old state are dropped; asked for again, they are drawn anew.
+        done_.clear();
+        completed_.clear();
+        completedBytes_ = 0;
+    }
+    cv_.notify_all();
+}
+
+void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages, lp_layers* layers) {
     std::unique_lock<std::mutex> lock(m_);
     ++generation_;
     queue_.clear();
@@ -102,6 +114,7 @@ void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages) {
     oldPages.clear();
     lock.lock();
     doc_ = doc;
+    layers_ = layers;
     pages_ = std::move(pages);
     links_.clear();
     rendered_ = 0;
@@ -276,12 +289,16 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
     const auto start = std::chrono::steady_clock::now();
     std::shared_ptr<PageSlot> slot, evicted;
     lp_document* doc;
+    lp_layers* layers;
+    uint64_t content;
     PageSpec spec;
     {
         std::lock_guard<std::mutex> lock(m_);
         if (generation != generation_ || !doc_ || key.page < 0 || size_t(key.page) >= pages_.size()) return;
         slot = slotFor(key.page, evicted);
         doc = doc_;
+        layers = layers_;
+        content = content_;
         spec = pages_[size_t(key.page)];
     }
     evicted.reset();
@@ -306,6 +323,7 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
     const PageGrid grid = pageGrid(spec.box, spec.width, spec.height, key.level, tileSize_);
     RenderedTile out;
     out.key = key;
+    out.content = content;
     canvas::tileSize(grid, key.tx, key.ty, tileSize_, &out.width, &out.height);
     if (out.width <= 0 || out.height <= 0) return;
     out.pixels.assign(size_t(out.width) * size_t(out.height) * 4, 0xFF);  // white, as the background
@@ -315,13 +333,14 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
         tileMatrix(spec.box, grid, key.tx, key.ty, tileSize_, rp.matrix);
         rp.background = 0xFFFFFFFFu;
         rp.threads = 1;
+        rp.layers = layers;
         lp_bitmap bm{out.pixels.data(), out.width, out.height, size_t(out.width) * 4, LP_PIXEL_NATIVE};
         lp_page_render(page, &rp, &bm);
     }
     const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
     {
         std::lock_guard<std::mutex> lock(m_);
-        if (generation != generation_) return;
+        if (generation != generation_ || content != content_) return;  // drawn with an older state
         done_.insert(key);
         completedBytes_ += out.pixels.size();
         completed_.push_back(std::move(out));

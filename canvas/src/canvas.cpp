@@ -78,6 +78,7 @@ struct GpuTile {
     uint32_t texture = 0;
     int64_t bytes = 0;
     uint64_t lastFrame = 0;
+    uint64_t content = 0;  // drawn with this content version; older ones are shown until replaced
 };
 
 // What a presented frame showed, to tell whether the screen is out of date.
@@ -158,7 +159,8 @@ struct lpr_canvas {
     std::unique_ptr<Search> search;
     // Links: the one a tap hit (inputMutex), and the last web address tapped for the shell (linkMutex).
     PageLink tapped;
-    Selection selection;  // inputMutex
+    Selection selection;          // inputMutex
+    lp_layers* layers = nullptr;  // docMutex; null when the document has none
     std::mutex linkMutex;
     std::string pendingUri;
 };
@@ -183,6 +185,8 @@ void closeDocument(lpr_canvas* c) {
         c->selection = Selection{};
     }
     c->scheduler->setDocument(nullptr, {});
+    if (c->layers) lp_layers_close(c->layers);
+    c->layers = nullptr;
     if (c->doc) lp_document_close(c->doc);
     c->doc = nullptr;
     c->pages.clear();
@@ -226,7 +230,11 @@ lpr_status adopt(lpr_canvas* c, lp_document* doc) {
                 c->camera.fitWidth();
             c->fullWanted = true;  // a new document clears the panel
         }
-        c->scheduler->setDocument(doc, std::move(pages));
+        if (lp_document_layers(doc, &c->layers) != LP_OK || lp_layers_count(c->layers) == 0) {
+            if (c->layers) lp_layers_close(c->layers);
+            c->layers = nullptr;
+        }
+        c->scheduler->setDocument(doc, std::move(pages), c->layers);
         ++c->docGeneration;  // the compositor drops the previous document's tiles
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
@@ -256,7 +264,7 @@ size_t uploadTiles(lpr_canvas* c, double budgetMs) {
             c->backend->destroyTexture(it->second.texture);
             c->gpuBytes -= it->second.bytes;
         }
-        it->second = {tex, int64_t(t.width) * t.height * 4, c->frame};
+        it->second = {tex, int64_t(t.width) * t.height * 4, c->frame, t.content};
         c->gpuBytes += it->second.bytes;
     }
     c->uploadMsLast = float(msSince(start));
@@ -1237,13 +1245,13 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     // Mark cached tiles that are wanted as used, so that eviction keeps them; ask only for the rest, once each.
     std::vector<TileKey> missing;
     std::unordered_set<TileKey, TileKeyHash> seen;
+    const uint64_t content = c->scheduler->content();
     for (const TileKey& k : wanted) {
         if (!seen.insert(k).second) continue;
         auto it = c->gpu.find(k);
-        if (it != c->gpu.end())
-            it->second.lastFrame = c->frame;
-        else
-            missing.push_back(k);
+        if (it != c->gpu.end()) it->second.lastFrame = c->frame;
+        // Out of date (a layer changed): shown meanwhile, asked for again.
+        if (it == c->gpu.end() || it->second.content != content) missing.push_back(k);
     }
     if (c->gpuTrimWanted.exchange(false)) {
         // Memory pressure: only the screen's tiles stay on the GPU; prefetch comes again when needed.
@@ -1523,4 +1531,83 @@ size_t lpr_canvas_selection_text(lpr_canvas* c, char* buf, size_t cap) {
         return 0;
     }
     return lp_text_plain(s.text, s.first, s.last - s.first + 1, buf, cap);
+}
+
+namespace {
+
+// Copies a UTF-8 string, cut to cap at a character, NUL-terminated.
+void copyUtf8(const char* src, char* dst, size_t cap) {
+    if (cap == 0) return;
+    size_t n = std::min(std::strlen(src), cap - 1);
+    while (n > 0 && (static_cast<unsigned char>(src[n]) & 0xC0) == 0x80) --n;
+    std::memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+}  // namespace
+
+int lpr_canvas_layer_rows(lpr_canvas* c) {
+    if (!c) return 0;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->layers) return 0;
+    const int rows = lp_layers_row_count(c->layers);
+    return rows > 0 ? rows : lp_layers_count(c->layers);  // no panel order: every layer, flat
+}
+
+void lpr_layer_row_init(lpr_layer_row* row) {
+    if (!row) return;
+    std::memset(row, 0, sizeof *row);
+    row->size = sizeof *row;
+    row->layer = -1;
+}
+
+int lpr_canvas_layer_row(lpr_canvas* c, int index, lpr_layer_row* out) {
+    if (!c || !out || out->size < sizeof(lpr_layer_row)) return 0;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->layers || index < 0) return 0;
+    lp_layer_row row;
+    lp_layer_row_init(&row);
+    if (lp_layers_row_count(c->layers) > 0) {
+        if (lp_layers_get_row(c->layers, index, &row) != LP_OK) return 0;
+    } else {
+        if (index >= lp_layers_count(c->layers)) return 0;
+        row.layer = index;
+    }
+    out->layer = row.layer;
+    out->depth = row.depth;
+    out->visible = out->locked = 0;
+    const char* name = row.label ? row.label : "";
+    if (row.layer >= 0) {
+        lp_layer layer;
+        lp_layer_init(&layer);
+        if (lp_layers_get(c->layers, row.layer, &layer) != LP_OK) return 0;
+        name = layer.name ? layer.name : "";
+        out->visible = layer.visible ? 1 : 0;
+        out->locked = layer.locked ? 1 : 0;
+    }
+    copyUtf8(name, out->name, sizeof out->name);
+    return 1;
+}
+
+void lpr_canvas_set_layer_visible(lpr_canvas* c, int layer, int visible) {
+    if (!c) return;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        if (!c->layers || layer < 0 || layer >= lp_layers_count(c->layers)) return;
+        if (lp_layers_set_visible(c->layers, layer, visible ? 1 : 0) != LP_OK) return;
+        c->scheduler->refresh();
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+}
+
+void lpr_canvas_reset_layers(lpr_canvas* c) {
+    if (!c) return;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        if (!c->layers || lp_layers_apply_config(c->layers, -1) != LP_OK) return;
+        c->scheduler->refresh();
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
 }

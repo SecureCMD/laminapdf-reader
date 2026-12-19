@@ -152,24 +152,34 @@ struct FixturePage {
     std::vector<std::string> annots;
 };
 
-inline std::string makePdfPages(const std::vector<FixturePage>& pages, double width = 612, double height = 792) {
-    // Objects: 1 catalog, 2 pages, 3 font, then per page: the page, its content, its annotations.
+// Extra objects for makePdfPages, referred to as {X0}, {X1}… (and pages as {P0}…) in any of the strings.
+struct FixtureExtras {
+    std::string catalog;    // added to the catalog dictionary
+    std::string resources;  // added to every page's resources
+    std::vector<std::string> objects;
+};
+
+inline std::string makePdfPages(const std::vector<FixturePage>& pages, double width = 612, double height = 792,
+                                const FixtureExtras& extras = {}) {
+    // Objects: 1 catalog, 2 pages, 3 font, then per page: the page, its content, its annotations; then extras.
     std::vector<int> pageObj;
     int next = 4;
     for (const auto& p : pages) {
         pageObj.push_back(next);
         next += 2 + int(p.annots.size());
     }
+    const int firstExtra = next;
     auto ref = [](int obj) { return std::to_string(obj) + " 0 R"; };
     auto fill = [&](std::string a) {
-        for (size_t i = 0; i < pages.size(); ++i) {
-            const std::string key = "{P" + std::to_string(i) + "}";
-            for (size_t at; (at = a.find(key)) != std::string::npos;) a.replace(at, key.size(), ref(pageObj[i]));
-        }
+        auto put = [&](const std::string& key, int obj) {
+            for (size_t at; (at = a.find(key)) != std::string::npos;) a.replace(at, key.size(), ref(obj));
+        };
+        for (size_t i = 0; i < pages.size(); ++i) put("{P" + std::to_string(i) + "}", pageObj[i]);
+        for (size_t i = 0; i < extras.objects.size(); ++i) put("{X" + std::to_string(i) + "}", firstExtra + int(i));
         return a;
     };
     std::vector<std::string> objs;
-    objs.push_back("<< /Type /Catalog /Pages 2 0 R >>");
+    objs.push_back("<< /Type /Catalog /Pages 2 0 R " + fill(extras.catalog) + " >>");
     std::string kids;
     for (int o : pageObj) kids += ref(o) + " ";
     objs.push_back("<< /Type /Pages /Count " + std::to_string(pages.size()) + " /Kids [" + kids + "] >>");
@@ -180,11 +190,13 @@ inline std::string makePdfPages(const std::vector<FixturePage>& pages, double wi
         std::string annots;
         for (size_t k = 0; k < p.annots.size(); ++k) annots += ref(self + 2 + int(k)) + " ";
         objs.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + std::to_string(width) + " " +
-                       std::to_string(height) + "] /Resources << /Font << /F1 3 0 R >> >> /Contents " + ref(self + 1) +
+                       std::to_string(height) + "] /Resources << /Font << /F1 3 0 R >> " + fill(extras.resources) +
+                       " >> /Contents " + ref(self + 1) +
                        (annots.empty() ? std::string() : " /Annots [" + annots + "]") + " >>");
         objs.push_back("<< /Length " + std::to_string(p.content.size()) + " >>\nstream\n" + p.content + "\nendstream");
         for (const auto& a : p.annots) objs.push_back(fill(a));
     }
+    for (const auto& o : extras.objects) objs.push_back(fill(o));
     std::string out = "%PDF-1.7\n";
     std::vector<size_t> offsets;
     for (size_t i = 0; i < objs.size(); ++i) {
