@@ -17,6 +17,8 @@ struct ViewerView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var sidebar = false
     @State private var section = -1
+    @State private var layers = false
+    @State private var hasLayers = false
     @StateObject private var search: SearchModel
 
     init(doc: OpenDocument) {
@@ -97,6 +99,9 @@ struct ViewerView: View {
                     canvas.select(atX: fx * Float(w), y: fy * Float(h))
                 }
             }
+            hasLayers = !doc.canvas.layerRows().isEmpty
+            // Debug: `-layers` opens the layer panel.
+            if hasLayers && args.contains("-layers") { layers = true }
             doc.canvas.setLayout(layout)
             doc.canvas.setBackground(scheme == .dark ? Palette.canvasDark : Palette.canvasLight)
         }
@@ -133,6 +138,11 @@ struct ViewerView: View {
                 Text("\(doc.pageCount) pages").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if hasLayers {
+                Button { layers = true } label: { Image(systemName: "square.3.layers.3d") }
+                    .accessibilityLabel("Layers")
+                    .popover(isPresented: $layers) { LayersPanel(canvas: doc.canvas) }
+            }
             Button {
                 if search.open { search.close() } else { search.open = true }
             } label: { Image(systemName: "magnifyingglass") }

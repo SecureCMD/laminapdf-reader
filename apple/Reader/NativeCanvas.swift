@@ -129,6 +129,32 @@ final class NativeCanvas: @unchecked Sendable {
         return String(cString: buf)
     }
 
+    // MARK: layers
+
+    struct LayerRow: Identifiable, Hashable {
+        let id: Int          // the row
+        let layer: Int       // -1 for a label
+        let depth: Int
+        var visible: Bool
+        let locked: Bool
+        let name: String
+    }
+
+    /// The document's layer panel; empty when it has no layers.
+    func layerRows() -> [LayerRow] {
+        (0..<Int(lpr_canvas_layer_rows(handle))).compactMap { i in
+            var r = lpr_layer_row()
+            lpr_layer_row_init(&r)
+            guard lpr_canvas_layer_row(handle, Int32(i), &r) != 0 else { return nil }
+            let name = withUnsafeBytes(of: r.name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            return LayerRow(id: i, layer: Int(r.layer), depth: Int(r.depth), visible: r.visible != 0,
+                            locked: r.locked != 0, name: name)
+        }
+    }
+
+    func setLayer(_ layer: Int, visible: Bool) { lpr_canvas_set_layer_visible(handle, Int32(layer), visible ? 1 : 0) }
+    func resetLayers() { lpr_canvas_reset_layers(handle) }
+
     // MARK: search
 
     struct SearchState: Equatable {

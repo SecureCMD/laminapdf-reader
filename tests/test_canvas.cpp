@@ -1167,3 +1167,50 @@ TEST_CASE("a long press selects a word, dragging extends it, handles move its en
     CHECK_EQ(s.active, 0);
     std::filesystem::remove(path);
 }
+
+TEST_CASE("layers: listed as the document orders them, and turning one on draws the pages again") {
+    std::vector<lpr::test::FixturePage> pages(2);
+    for (auto& p : pages)
+        p.content = "/OC /W BDC 0 0 1 rg 100 600 100 100 re f EMC /OC /N BDC 1 0 0 rg 0 0 612 792 re f EMC";
+    lpr::test::FixtureExtras extras;
+    extras.objects = {"<< /Type /OCG /Name (Walls) >>", "<< /Type /OCG /Name <FEFF004E006F007400650073002000E9> >>"};
+    extras.catalog = "/OCProperties << /OCGs [{X0} {X1}] /D << /Order [{X0} {X1}] /OFF [{X1}] >> >>";
+    extras.resources = "/Properties << /W {X0} /N {X1} >>";
+    const std::string path = writeTemp("lpr_canvas_layers.pdf", lpr::test::makePdfPages(pages, 612, 792, extras));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_layer_rows(f.canvas), 0);  // nothing open
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    CHECK_EQ(lpr_canvas_layer_rows(f.canvas), 2);
+    lpr_layer_row row;
+    lpr_layer_row_init(&row);
+    CHECK_EQ(lpr_canvas_layer_row(f.canvas, 0, &row), 1);
+    CHECK_EQ(std::string(row.name), std::string("Walls"));
+    CHECK_EQ(row.visible, 1);
+    CHECK_EQ(lpr_canvas_layer_row(f.canvas, 1, &row), 1);
+    CHECK_EQ(std::string(row.name), std::string("Notes \xC3\xA9"));
+    CHECK_EQ(row.visible, 0);
+    CHECK_EQ(row.depth, 0);
+    CHECK_EQ(lpr_canvas_layer_row(f.canvas, 2, &row), 0);
+    // The full-page red layer is off: every tile is white in the middle.
+    auto redTiles = [&] {
+        int red = 0;
+        for (const auto& [id, tex] : f.rec->textures)
+            if ((tex.centre & 0x00FFFFFFu) != 0x00FFFFFFu) ++red;
+        return red;
+    };
+    CHECK_EQ(redTiles(), 0);
+    const size_t tiles = f.rec->textures.size();
+    lpr_canvas_set_layer_visible(f.canvas, row.layer, 1);
+    f.settle(t);
+    CHECK(redTiles() > 0);
+    CHECK_EQ(f.rec->textures.size(), tiles);  // replaced, not added
+    lpr_canvas_layer_row(f.canvas, 1, &row);
+    CHECK_EQ(row.visible, 1);
+    lpr_canvas_reset_layers(f.canvas);
+    f.settle(t);
+    CHECK_EQ(redTiles(), 0);
+    std::filesystem::remove(path);
+}

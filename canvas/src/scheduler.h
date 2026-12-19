@@ -32,6 +32,7 @@ struct RenderedTile {
     TileKey key;
     int width = 0, height = 0;
     std::vector<uint8_t> pixels;  // LP_PIXEL_NATIVE, stride width * 4
+    uint64_t content = 0;         // the content version it was drawn with (see Scheduler::refresh)
 };
 
 // A link of a page: where it is (fractions of the displayed page) and what it does.
@@ -58,7 +59,12 @@ public:
 
     // Replaces the document (nullptr: none). Waits for running renders; drops queued and finished tiles.
     // The scheduler does not own the document.
-    void setDocument(lp_document* doc, std::vector<PageSpec> pages);
+    // layers: which layers renders show (owned by the caller, kept until the next setDocument); may be null.
+    void setDocument(lp_document* doc, std::vector<PageSpec> pages, lp_layers* layers = nullptr);
+    // What the pages show changed (a layer turned on or off): every tile is drawn again; tiles drawn before
+    // carry an older content version, so the caller can keep showing them until their replacements come.
+    void refresh();
+    uint64_t content() const { return content_.load(); }
     // The tiles wanted now, most important first. Replaces what was queued; tiles being rendered or
     // finished are not queued again.
     void submit(const std::vector<TileKey>& wanted);
@@ -104,6 +110,8 @@ private:
     std::condition_variable cv_, idle_;
     bool stop_ = false;
     uint64_t generation_ = 0;
+    std::atomic<uint64_t> content_{0};
+    lp_layers* layers_ = nullptr;
     lp_document* doc_ = nullptr;
     std::vector<PageSpec> pages_;
     std::vector<TileKey> queue_;  // most important first
