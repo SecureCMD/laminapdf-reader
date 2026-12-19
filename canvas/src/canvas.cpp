@@ -1330,10 +1330,11 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         }
     } else if (epaper) {
         present = false;
-        if (!still) {
-            // Fingers move: a light preview with whatever is ready, a few times a second.
+        const bool drawing = !live.points.empty();
+        if (!still || drawing) {
+            // Fingers move, or the stylus draws: a light preview with whatever is ready, a few times a second.
             c->settleStartNs = 0;
-            if (changed || uploaded > 0) {
+            if (changed || uploaded > 0 || drawing) {
                 const int64_t interval = display.preview_interval_ms > 0
                                              ? int64_t(display.preview_interval_ms) * 1'000'000
                                              : kPreviewIntervalNs;

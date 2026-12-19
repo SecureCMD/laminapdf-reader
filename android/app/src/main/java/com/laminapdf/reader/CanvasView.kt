@@ -207,8 +207,90 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
         return true
     }
 
+    // ---- ink: with a tool chosen, the stylus draws and fingers move the pages (or one finger draws too)
+
+    /** A tool is chosen: the stylus (and a finger, with [fingerDraws]) goes to the ink. */
+    var inking = false
+
+    /** One finger draws when inking; two fingers still move and zoom (the stroke started is dropped). */
+    var fingerDraws = false
+
+    private var stroking = false  // the gesture is an ink stroke
+    private var strokePointer = -1
+
+    private fun isStylus(event: MotionEvent, index: Int): Boolean {
+        val t = event.getToolType(index)
+        return t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    private fun sample(event: MotionEvent, index: Int, phase: Int, x: Float, y: Float, pressure: Float, timeNs: Long) {
+        val eraser = event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
+            event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0
+        val p = if (isStylus(event, index)) pressure else -1f
+        canvas.stylus(phase, x, y, p, eraser, timeNs)
+    }
+
+    /** Returns true when the event belongs to an ink stroke. */
+    private fun inkEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            stroking = inking && (isStylus(event, 0) || fingerDraws)
+            if (stroking) {
+                strokePointer = event.getPointerId(0)
+                if (!canvas.stylus(NativeCanvas.STYLUS_DOWN, event.x, event.y,
+                        if (isStylus(event, 0)) event.pressure else -1f,
+                        event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER ||
+                            event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0, timeNs(event))) {
+                    stroking = false
+                }
+            }
+            return stroking
+        }
+        if (!stroking) return false
+        val index = event.findPointerIndex(strokePointer)
+        if (index < 0) return true
+        when (action) {
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // A finger stroke and a second finger: they move the pages after all. A stylus ignores the palm.
+                if (!isStylus(event, index)) {
+                    canvas.stylus(NativeCanvas.STYLUS_CANCEL, event.getX(index), event.getY(index), -1f, false, timeNs(event))
+                    stroking = false
+                    return false
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                for (h in 0 until event.historySize) {
+                    sample(event, index, NativeCanvas.STYLUS_MOVE, event.getHistoricalX(index, h),
+                        event.getHistoricalY(index, h), event.getHistoricalPressure(index, h),
+                        event.getHistoricalEventTime(h) * 1_000_000L)
+                }
+                sample(event, index, NativeCanvas.STYLUS_MOVE, event.getX(index), event.getY(index),
+                    event.getPressure(index), timeNs(event))
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(event.actionIndex) == strokePointer) {
+                sample(event, index, NativeCanvas.STYLUS_UP, event.getX(index), event.getY(index), event.getPressure(index), timeNs(event))
+                stroking = false
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                sample(event, index, NativeCanvas.STYLUS_CANCEL, event.getX(index), event.getY(index), -1f, timeNs(event))
+                stroking = false
+            }
+        }
+        return true
+    }
+
+    private fun timeNs(event: MotionEvent) =
+        if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val wasStroking = stroking
+        if (inkEvent(event)) return true
+        if (wasStroking && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            // The fingers take over from a dropped finger stroke: a new gesture with every pointer down.
+            sendTouch(event)
+            return true
+        }
         watchLongPress(event)
         val action = event.actionMasked
         val cancelled = action == MotionEvent.ACTION_CANCEL
@@ -238,9 +320,20 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
                 n++
             }
         }
-        val timeNs = if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
-        canvas.touch(n, ids, xy, timeNs, cancelled)
+        canvas.touch(n, ids, xy, timeNs(event), cancelled)
         return true
+    }
+
+    /** Every pointer of the event as down, for the camera. */
+    private fun sendTouch(event: MotionEvent) {
+        var n = 0
+        for (i in 0 until minOf(event.pointerCount, MAX_POINTERS)) {
+            ids[n] = event.getPointerId(i)
+            xy[2 * n] = event.getX(i)
+            xy[2 * n + 1] = event.getY(i)
+            n++
+        }
+        canvas.touch(n, ids, xy, timeNs(event), false)
     }
 
     private companion object {

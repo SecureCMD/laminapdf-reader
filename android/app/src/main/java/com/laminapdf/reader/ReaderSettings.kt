@@ -31,6 +31,11 @@ class ReaderSettings(context: Context) {
     var searchIgnoreAccents by boolPref("search_ignore_accents", true)
     var pageLook by intPref("page_look", LOOK_NORMAL)
     var colorPanelMode by intPref("color_panel_mode", MODE_AUTO)
+    var penColor by intPref("pen_color", 0x000000)
+    var penWidth by intPref("pen_width", 1)
+    var highlighterColor by intPref("highlighter_color", 0xFFD400)
+    var highlighterWidth by intPref("highlighter_width", 1)
+    var fingerDraws by boolPref("finger_draws", false)
 
     /** E-paper mode in effect: detected, or forced either way. */
     val epaper: Boolean

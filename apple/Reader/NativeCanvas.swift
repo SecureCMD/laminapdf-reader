@@ -43,8 +43,15 @@ final class NativeCanvas: @unchecked Sendable {
         set { callbacks.comment = newValue }
     }
 
+    /// Ink was added, removed, undone, redone or saved (main thread); the value is an LPR_EDIT_ERROR_* or 0.
+    var onEdit: (Int32) -> Void {
+        get { callbacks.edit }
+        set { callbacks.edit = newValue }
+    }
+
     /// Lives as long as the canvas; the C callbacks reach it through an unretained pointer.
     private final class Callbacks {
+        var edit: (Int32) -> Void = { _ in }
         var wake: () -> Void = {}
         var page: (Int) -> Void = { _ in }
         var link: () -> Void = {}
@@ -81,6 +88,7 @@ final class NativeCanvas: @unchecked Sendable {
             if event == LPR_EVENT_LINK { callbacks.link() }
             if event == LPR_EVENT_SELECTION { callbacks.selection() }
             if event == LPR_EVENT_COMMENT { callbacks.comment() }
+            if event == LPR_EVENT_EDIT { callbacks.edit(value) }
         }
         options.event_user = user
         var canvas: OpaquePointer?
@@ -97,6 +105,45 @@ final class NativeCanvas: @unchecked Sendable {
     }
 
     func open(path: String) -> lpr_status { lpr_canvas_open_file(handle, path, nil) }
+
+    // MARK: ink
+
+    enum Tool: UInt32 { case none = 0, pen, highlighter, eraser }
+
+    /// color 0xRRGGBB, width in points at zoom 1, opacity 0...1.
+    func setTool(_ tool: Tool, color: UInt32 = 0, width: Float = 0, opacity: Float = 0) {
+        var style = lpr_ink_style()
+        lpr_ink_style_init(&style, lpr_tool(tool.rawValue))
+        if tool == .pen || tool == .highlighter {
+            style.color = color & 0xFFFFFF
+            if width > 0 { style.width = width }
+            if opacity > 0 { style.opacity = opacity }
+        }
+        lpr_canvas_set_tool(handle, lpr_tool(tool.rawValue), &style)
+    }
+
+    /// One stylus sample in pixels. pressure < 0: none. False: no tool, the touch goes to the camera.
+    func stylus(_ phase: lpr_stylus_phase, x: Float, y: Float, pressure: Float, eraser: Bool, timeNs: Int64) -> Bool {
+        lpr_canvas_stylus(handle, phase, x, y, pressure, eraser ? 1 : 0, timeNs) != 0
+    }
+
+    /// A stroke from (v[0], v[1]) to (v[2], v[3]) in pixels, pressure rising along it (debug launch argument).
+    func testStroke(_ v: [Float]) {
+        for k in 0...24 {
+            let f = Float(k) / 24
+            let phase = k == 0 ? LPR_STYLUS_DOWN : k == 24 ? LPR_STYLUS_UP : LPR_STYLUS_MOVE
+            _ = stylus(phase, x: v[0] + (v[2] - v[0]) * f, y: v[1] + (v[3] - v[1]) * f, pressure: 0.3 + 0.7 * f,
+                       eraser: false, timeNs: 0)
+        }
+    }
+
+    /// Bits of `editState`.
+    static let canUndo = UInt32(LPR_EDIT_CAN_UNDO), canRedo = UInt32(LPR_EDIT_CAN_REDO), dirty = UInt32(LPR_EDIT_DIRTY)
+    var editState: UInt32 { UInt32(lpr_canvas_edit_state(handle)) }
+    func undo() { lpr_canvas_undo(handle) }
+    func redo() { lpr_canvas_redo(handle) }
+    /// Appends the edits to the file (the one the document came from), or writes a whole copy to another path.
+    func save(path: String) -> lpr_status { lpr_canvas_save(handle, path) }
     var pageCount: Int { Int(lpr_canvas_page_count(handle)) }
     var currentPage: Int { Int(lpr_canvas_current_page(handle)) }
     func goTo(page: Int, y: Float) { lpr_canvas_go_to(handle, Int32(page), y) }

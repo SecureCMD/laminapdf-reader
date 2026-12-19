@@ -158,7 +158,7 @@ final class CanvasUIView: UIView, UIEditMenuInteractionDelegate {
 
     /// A finger held still on text selects the word under it; it keeps extending the selection until it lifts.
     @objc private func longPressed(_ g: UILongPressGestureRecognizer) {
-        guard g.state == .began, let canvas else { return }
+        guard g.state == .began, let canvas, stroke == nil else { return }
         let p = g.location(in: self), scale = metalLayer.contentsScale
         if canvas.select(atX: Float(p.x * scale), y: Float(p.y * scale)) {
             UISelectionFeedbackGenerator().selectionChanged()
@@ -320,9 +320,65 @@ final class CanvasUIView: UIView, UIEditMenuInteractionDelegate {
 
     private var followTimer: Timer?
 
+    // MARK: ink: with a tool chosen, the Pencil draws and fingers move the pages (or one finger draws too)
+
+    /// A tool is chosen: the Pencil (and a finger, with `fingerDraws`) goes to the ink.
+    var inking = false
+    /// One finger draws while inking; a second finger drops the stroke and moves the pages.
+    var fingerDraws = false
+    private var stroke: UITouch?
+
+    private func strokeSamples(_ t: UITouch, _ phase: lpr_stylus_phase, event: UIEvent?) {
+        guard let canvas else { return }
+        let scale = Float(metalLayer.contentsScale)
+        let samples = phase == LPR_STYLUS_MOVE ? (event?.coalescedTouches(for: t) ?? [t]) : [t]
+        for s in samples {
+            let p = s.preciseLocation(in: self)
+            let pressure = s.type == .pencil && s.maximumPossibleForce > 0 ? Float(s.force / s.maximumPossibleForce) : -1
+            _ = canvas.stylus(phase, x: Float(p.x) * scale, y: Float(p.y) * scale, pressure: pressure, eraser: false,
+                              timeNs: Int64(s.timestamp * 1e9))
+        }
+    }
+
+    /// Takes the touches that belong to a stroke; returns the others.
+    private func inkTouches(_ touches: Set<UITouch>, _ phase: lpr_stylus_phase, event: UIEvent?) -> Set<UITouch> {
+        var rest = touches
+        if phase == LPR_STYLUS_DOWN, stroke == nil, inking, let canvas {
+            if let t = touches.first(where: { $0.type == .pencil }) ?? (fingerDraws && down.isEmpty && touches.count == 1 ? touches.first : nil) {
+                let p = t.preciseLocation(in: self), scale = Float(metalLayer.contentsScale)
+                let pressure = t.type == .pencil && t.maximumPossibleForce > 0 ? Float(t.force / t.maximumPossibleForce) : -1
+                if canvas.stylus(LPR_STYLUS_DOWN, x: Float(p.x) * scale, y: Float(p.y) * scale, pressure: pressure,
+                                 eraser: false, timeNs: Int64(t.timestamp * 1e9)) {
+                    stroke = t
+                    rest.remove(t)
+                }
+            }
+            return rest
+        }
+        guard let s = stroke else { return rest }
+        if phase == LPR_STYLUS_DOWN {
+            // While the Pencil draws, a resting hand is ignored; a second finger takes a finger stroke over.
+            if s.type == .pencil { return [] }
+            strokeSamples(s, LPR_STYLUS_CANCEL, event: event)
+            stroke = nil
+            ids[ObjectIdentifier(s)] = nextId
+            nextId &+= 1
+            down.append(s)
+            return rest
+        }
+        if touches.contains(s) {
+            strokeSamples(s, phase, event: event)
+            rest.remove(s)
+            if phase == LPR_STYLUS_UP || phase == LPR_STYLUS_CANCEL { stroke = nil }
+        }
+        return rest
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         followTimer?.invalidate()
         editMenu.dismissMenu()
+        let touches = inkTouches(touches, LPR_STYLUS_DOWN, event: event)
+        guard !touches.isEmpty else { return }
         for t in touches {
             ids[ObjectIdentifier(t)] = nextId
             nextId &+= 1
@@ -331,15 +387,23 @@ final class CanvasUIView: UIView, UIEditMenuInteractionDelegate {
         send(touches, cancelled: false)
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { send(touches, cancelled: false) }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let touches = inkTouches(touches, LPR_STYLUS_MOVE, event: event)
+        guard !touches.isEmpty, !down.isEmpty else { return }
+        send(touches, cancelled: false)
+    }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let touches = inkTouches(touches, LPR_STYLUS_UP, event: event)
+        guard !touches.isEmpty else { return }
         remove(touches)
         send(touches, cancelled: false)
         if down.isEmpty { followSelection() }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let touches = inkTouches(touches, LPR_STYLUS_CANCEL, event: event)
+        guard !touches.isEmpty else { return }
         remove(touches)
         send(touches, cancelled: true)
     }
@@ -369,14 +433,22 @@ final class CanvasUIView: UIView, UIEditMenuInteractionDelegate {
 /// SwiftUI host of the canvas surface.
 struct CanvasSurface: UIViewRepresentable {
     let canvas: NativeCanvas
+    var inking = false
+    var fingerDraws = false
 
     func makeUIView(context: Context) -> CanvasUIView {
         let view = CanvasUIView()
         view.attach(canvas)
+        view.inking = inking
+        view.fingerDraws = fingerDraws
         return view
     }
 
-    func updateUIView(_ view: CanvasUIView, context: Context) { view.attach(canvas) }
+    func updateUIView(_ view: CanvasUIView, context: Context) {
+        view.attach(canvas)
+        view.inking = inking
+        view.fingerDraws = fingerDraws
+    }
 
     static func dismantleUIView(_ view: CanvasUIView, coordinator: ()) { view.detach() }
 }

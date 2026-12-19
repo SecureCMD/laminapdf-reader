@@ -37,6 +37,29 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0, cacheDir: String? = nul
     /** The text selection appeared, changed or went (UI thread): read it with [selection]. */
     var onSelection: (() -> Unit)? = null
 
+    /** Ink was added, removed, undone, redone or saved (UI thread); error is an EDIT_ERROR_* or 0. */
+    var onEdit: ((error: Int) -> Unit)? = null
+
+    // ---- ink
+
+    /** tool: TOOL_*; colour 0xRRGGBB, width in points at zoom 1, opacity 0..1. */
+    fun setTool(tool: Int, color: Int, width: Float, opacity: Float) = nativeSetTool(handle, tool, color, width, opacity)
+
+    /** One stylus sample (STYLUS_* phase). pressure < 0: none. False: no tool, send it on as a touch. */
+    fun stylus(phase: Int, x: Float, y: Float, pressure: Float, eraser: Boolean, timeNs: Long): Boolean =
+        nativeStylus(handle, phase, x, y, pressure, eraser, timeNs)
+
+    /** EDIT_* bits. */
+    val editState: Int get() = nativeEditState(handle)
+    fun undo() = nativeUndo(handle)
+    fun redo() = nativeRedo(handle)
+
+    /** Appends the edits to the file the document came from: fd open for reading and writing. 0 on success. */
+    fun saveAppend(fd: Int): Int = nativeSaveFd(handle, fd, true)
+
+    /** Writes the whole document with its edits to another file (fd open for writing, empty). 0 on success. */
+    fun saveCopy(fd: Int): Int = nativeSaveFd(handle, fd, false)
+
     fun open(fd: Int): Int = nativeOpenFd(handle, fd)
     val pageCount: Int get() = nativePageCount(handle)
 
@@ -256,6 +279,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0, cacheDir: String? = nul
             EVENT_LINK -> onLink?.invoke()
             EVENT_SELECTION -> onSelection?.invoke()
             EVENT_COMMENT -> onComment?.invoke()
+            EVENT_EDIT -> onEdit?.invoke(value)
         }
     }
 
@@ -268,6 +292,12 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0, cacheDir: String? = nul
     private external fun nativeResize(handle: Long, width: Int, height: Int)
     private external fun nativeDraw(handle: Long, frameTimeNs: Long): Int
     private external fun nativeTouch(handle: Long, count: Int, ids: IntArray, xy: FloatArray, timeNs: Long, cancelled: Boolean)
+    private external fun nativeSetTool(handle: Long, tool: Int, color: Int, width: Float, opacity: Float)
+    private external fun nativeStylus(handle: Long, phase: Int, x: Float, y: Float, pressure: Float, eraser: Boolean, timeNs: Long): Boolean
+    private external fun nativeEditState(handle: Long): Int
+    private external fun nativeUndo(handle: Long)
+    private external fun nativeRedo(handle: Long)
+    private external fun nativeSaveFd(handle: Long, fd: Int, append: Boolean): Int
     private external fun nativeSetPaged(handle: Long, paged: Boolean)
     private external fun nativeSetLayout(handle: Long, horizontal: Boolean, spreads: Int, rightToLeft: Boolean)
     private external fun nativeSetTapTurns(handle: Long, on: Boolean)
@@ -328,6 +358,22 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0, cacheDir: String? = nul
         private const val EVENT_LINK = 3
         private const val EVENT_SELECTION = 4
         private const val EVENT_COMMENT = 5
+        private const val EVENT_EDIT = 6
+
+        const val TOOL_NONE = 0
+        const val TOOL_PEN = 1
+        const val TOOL_HIGHLIGHTER = 2
+        const val TOOL_ERASER = 3
+        const val STYLUS_DOWN = 0
+        const val STYLUS_MOVE = 1
+        const val STYLUS_UP = 2
+        const val STYLUS_CANCEL = 3
+        const val EDIT_CAN_UNDO = 1
+        const val EDIT_CAN_REDO = 2
+        const val EDIT_DIRTY = 4
+        const val EDIT_READ_ONLY = 8
+        const val EDIT_ERROR_READ_ONLY = 1
+        const val EDIT_ERROR_FAILED = 2
         const val TAPPED_COMMENT = -1
 
         @JvmStatic private external fun nativeOutlineClose(outline: Long)

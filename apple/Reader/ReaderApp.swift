@@ -119,6 +119,31 @@ final class OpenDocument: ObservableObject, Identifiable {
     var fingerprint = ""
     /// Called when the page read changes, to remember it.
     var onRead: (() -> Void)?
+    /// LPR_EDIT_* bits, refreshed with every edit.
+    @Published var editState: UInt32 = 0
+    /// Why the last edit could not be made, for an alert.
+    @Published var inkProblem: String?
+    /// The edits could not be written into the file.
+    @Published var saveFailed = false
+
+    var dirty: Bool { canvas.editState & UInt32(LPR_EDIT_DIRTY) != 0 }
+
+    /// Appends the edits to the file, coordinated with other writers (iCloud, the Files app). False when the file
+    /// cannot be written; the reader is told.
+    @discardableResult
+    func saveInk() -> Bool {
+        guard dirty else { return true }
+        var status = LPR_ERR_IO
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forMerging, error: &coordinationError) { u in
+            status = canvas.save(path: u.path)
+        }
+        if status != LPR_OK {
+            saveFailed = true
+            return false
+        }
+        return true
+    }
 
     init(canvas: NativeCanvas, url: URL, scoped: Bool) {
         self.canvas = canvas
@@ -134,6 +159,15 @@ final class OpenDocument: ObservableObject, Identifiable {
         canvas.onLink = { [weak self] in
             guard let self, let s = self.canvas.takeLink(), let url = URL(string: s) else { return }
             self.link = url
+        }
+        canvas.onEdit = { [weak self] error in
+            guard let self else { return }
+            self.editState = self.canvas.editState
+            if error == Int32(LPR_EDIT_ERROR_READ_ONLY) {
+                self.inkProblem = "This document is protected or damaged: ink cannot be added to it."
+            } else if error != 0 {
+                self.inkProblem = "The ink could not be added."
+            }
         }
     }
 
@@ -180,6 +214,7 @@ final class ReaderModel: ObservableObject {
                                             queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.saveReading()
+                self?.document?.saveInk()
                 self?.trim(level: 1)
             }
         })
@@ -203,7 +238,8 @@ final class ReaderModel: ObservableObject {
 
     /// Back in the app: if the open document's file changed meanwhile, show the new version where reading was.
     private func reloadIfChanged() {
-        guard let doc = document, doc.canvas.fileChanged() else { return }
+        // Edits not saved stay: a newer file does not replace them.
+        guard let doc = document, !doc.dirty, doc.canvas.fileChanged() else { return }
         let point = doc.canvas.readingPoint()
         saveReading()
         open(doc.url, at: point) { [weak self] in
@@ -265,6 +301,13 @@ final class ReaderModel: ObservableObject {
     }
 
     func close() {
+        saveReading()
+        guard document?.saveInk() ?? true else { return }  // the alert says why; closing again discards
+        document = nil
+    }
+
+    /// Closes without the edits that could not be saved.
+    func discardAndClose() {
         saveReading()
         document = nil
     }

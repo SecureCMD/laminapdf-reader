@@ -15,6 +15,8 @@ import android.provider.OpenableColumns
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -129,7 +131,11 @@ class MainActivity : ComponentActivity() {
                     doc == null -> Library(recents, thumbnails, onOpen = { document = it }, onSettings = { showSettings = true })
                     // A document that arrives while another is open replaces it: a new viewer, the old one released.
                     else -> key(doc) {
-                        Viewer(doc, settings, recents, thumbnails, onClose = { document = null; pending = null })
+                        Viewer(
+                            doc, settings, recents, thumbnails,
+                            onClose = { document = null; pending = null },
+                            onReplace = { document = it; pending = null },
+                        )
                     }
                 }
             }
@@ -160,7 +166,14 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbnails: Thumbnails, onClose: () -> Unit) {
+private fun Viewer(
+    uri: Uri,
+    settings: ReaderSettings,
+    recents: Recents,
+    thumbnails: Thumbnails,
+    onClose: () -> Unit,
+    onReplace: (Uri) -> Unit,
+) {
     val context = LocalContext.current
     val activity = context as? MainActivity
     val density = context.resources.displayMetrics.density
@@ -198,7 +211,22 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
         recents.read(fingerprint, p, y)
     }
     var layers by remember { mutableStateOf(false) }
-    val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
+    val wide = LocalConfiguration.current.screenWidthDp >= 840
+    val ink = remember { InkController(canvas, settings) }
+    var saveFailed by remember { mutableStateOf(false) }  // the edits could not be written into the file
+    var leaving by remember { mutableStateOf(false) }     // ... and the reader asked to close the document
+    /** Appends the edits to the file. False when it cannot be written (the reader is asked what to do). */
+    fun saveInk(): Boolean {
+        if (status != NativeCanvas.STATUS_OK || !ink.dirty) return true
+        val ok = openDescriptor(context, uri, write = true)?.use { pfd ->
+            (canvas.saveAppend(pfd.fd) == 0).also { if (it) stamp = fileStamp(pfd) }
+        } ?: false
+        if (!ok) saveFailed = true
+        return ok
+    }
+    fun close() {
+        if (saveInk()) onClose() else leaving = true
+    }  // expanded width: the sheet docks beside the page
 
     // Display settings go to the canvas whenever they change.
     LaunchedEffect(spreads, settings.horizontal, rightToLeft, epaper) {
@@ -281,7 +309,9 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_START && status == NativeCanvas.STATUS_OK) {
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) saveInk()
+            // Edits not saved stay: a newer file does not replace them.
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START && status == NativeCanvas.STATUS_OK && !ink.dirty) {
                 val now = openDescriptor(context, uri)?.use { fileStamp(it) }
                 if (now != null && stamp != null && now != stamp) generation++
             }
@@ -302,6 +332,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
         activity?.trimMemory = { canvas.trim(it) }
         onDispose {
             saveReading()
+            saveInk()
             activity?.saveReading = null
             activity?.keyTurn = null
             activity?.trimMemory = null
@@ -338,6 +369,9 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
                         if (settings.pageLook == ReaderSettings.LOOK_NIGHT) ReaderSettings.LOOK_NORMAL else ReaderSettings.LOOK_NIGHT
                 }
             }
+            // Ctrl+Z undo, Ctrl+Shift+Z or Ctrl+Y redo (ink).
+            KeyEvent.KEYCODE_Z -> e.isCtrlPressed.also { if (it && down) { if (e.isShiftPressed) canvas.redo() else canvas.undo() } }
+            KeyEvent.KEYCODE_Y -> e.isCtrlPressed.also { if (it && down) canvas.redo() }
             KeyEvent.KEYCODE_MOVE_HOME -> { if (down) canvas.goToPage(0); true }
             KeyEvent.KEYCODE_MOVE_END -> { if (down) canvas.goToPage(canvas.pageCount - 1); true }
             KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_NUMPAD_ADD ->
@@ -387,6 +421,23 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
     SearchEffects(search)
     val comments = remember { CommentsController(canvas) }
     CommentsEffects(comments)
+    InkEffects(ink, canvas)
+    LaunchedEffect(ink.active, settings.fingerDraws, view) {
+        view?.inking = ink.active
+        view?.fingerDraws = settings.fingerDraws
+    }
+    // Ink can be written in place only where the file may be changed; otherwise the reader is offered a copy.
+    val copier = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { dest ->
+        if (dest == null) return@rememberLauncherForActivityResult
+        val ok = runCatching { context.contentResolver.openFileDescriptor(dest, "w") }.getOrNull()
+            ?.use { canvas.saveCopy(it.fd) == 0 } ?: false
+        if (ok) {
+            Recents.keepAccess(context, dest)
+            onReplace(dest)
+        } else {
+            ink.problem = R.string.ink_failed
+        }
+    }
     var link by remember { mutableStateOf<String?>(null) }
     DisposableEffect(canvas) {
         canvas.onLink = { link = canvas.takeLink() }
@@ -420,16 +471,47 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
             layers -> { layers = false; if (epaper) { menu = false; canvas.refresh(full = true) } }
             epaperSettings -> { epaperSettings = false; canvas.refresh(full = true) }
             contents && (epaper || !wide) -> { contents = false; if (epaper) canvas.refresh(full = true) }
+            ink.active -> { ink.close(); saveInk(); if (epaper) canvas.refresh(full = true) }
             menu -> closeMenu()
-            else -> onClose()
+            else -> close()
         }
+    }
+    if (ink.problem != 0) {
+        AlertDialog(
+            onDismissRequest = { ink.problem = 0 },
+            text = { Text(stringResource(ink.problem)) },
+            confirmButton = { TextButton(onClick = { ink.problem = 0 }) { Text(stringResource(R.string.close)) } },
+        )
+    }
+    if (saveFailed) {
+        AlertDialog(
+            onDismissRequest = { saveFailed = false; leaving = false },
+            text = { Text(stringResource(R.string.ink_save_failed)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    saveFailed = false
+                    leaving = false
+                    copier.launch(fileName.removeSuffix(".pdf").removeSuffix(".PDF") + ".pdf")
+                }) { Text(stringResource(R.string.save_copy)) }
+            },
+            dismissButton = {
+                Row {
+                    if (leaving) {
+                        TextButton(onClick = { saveFailed = false; leaving = false; onClose() }) {
+                            Text(stringResource(R.string.discard_ink))
+                        }
+                    }
+                    TextButton(onClick = { saveFailed = false; leaving = false }) { Text(stringResource(R.string.cancel)) }
+                }
+            },
+        )
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         if (!epaper) {
             ViewerTopBar(
                 title = title,
-                onBack = onClose,
+                onBack = ::close,
                 onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
                 onSearch = { if (search.open) search.close() else search.open = true },
                 onComments = {
@@ -441,6 +523,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
                     }
                 },
                 onLayers = if (hasLayers) ({ layers = true }) else null,
+                onPen = { if (ink.active) { ink.close(); saveInk() } else ink.open() },
                 settings = settings,
                 spreads = spreads,
                 rightToLeft = rightToLeft,
@@ -453,6 +536,10 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
                     settings.rightToLeft = it
                 },
             )
+        }
+        if (ink.active) {
+            InkBar(ink, settings, epaper, onDone = { ink.close(); saveInk(); if (epaper) canvas.refresh(full = true) })
+            HorizontalDivider()
         }
         if (search.open) {
             SearchBar(search, settings, epaper)
@@ -507,7 +594,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
                         count = pageCount,
                         darkness = settings.textDarkness,
                         onClose = ::closeMenu,
-                        onLibrary = onClose,
+                        onLibrary = ::close,
                         onGoToPage = { canvas.goToPage(it) },
                         onFit = { canvas.fit() },
                         onDarkness = { settings.textDarkness = (settings.textDarkness + 1) % 4 },
@@ -517,6 +604,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
                         onSearch = { search.open = true; closeMenu() },
                         onLayers = if (hasLayers) ({ layers = true }) else null,
                         onComments = { comments.open(); closeMenu() },
+                        onPen = { ink.open(); closeMenu() },
                     )
                 }
                 if (BuildConfig.DEBUG && !menu && !contents) {
@@ -554,6 +642,7 @@ private fun ViewerTopBar(
     onSearch: () -> Unit,
     onComments: () -> Unit,
     onLayers: (() -> Unit)?,
+    onPen: () -> Unit,
     settings: ReaderSettings,
     spreads: Int,
     rightToLeft: Boolean,
@@ -576,6 +665,7 @@ private fun ViewerTopBar(
         if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
         TextButton(onClick = onSearch) { Text(stringResource(R.string.search), fontSize = 16.sp) }
         TextButton(onClick = onComments) { Text(stringResource(R.string.comments), fontSize = 16.sp) }
+        TextButton(onClick = onPen) { Text(stringResource(R.string.pen), fontSize = 16.sp) }
         ViewMenu(settings, spreads, rightToLeft, onSpreads, onRightToLeft, onLayers)
     }
 }
@@ -689,12 +779,14 @@ internal fun fileStamp(pfd: ParcelFileDescriptor): Pair<Long, Long>? =
         null
     }
 
-internal fun openDescriptor(context: android.content.Context, uri: Uri): ParcelFileDescriptor? =
+/** write: open for reading and writing too (in place, never truncated), to save ink into the file. */
+internal fun openDescriptor(context: android.content.Context, uri: Uri, write: Boolean = false): ParcelFileDescriptor? =
     try {
         if (uri.scheme == "file") {
-            ParcelFileDescriptor.open(File(requireNotNull(uri.path)), ParcelFileDescriptor.MODE_READ_ONLY)
+            val mode = if (write) ParcelFileDescriptor.MODE_READ_WRITE else ParcelFileDescriptor.MODE_READ_ONLY
+            ParcelFileDescriptor.open(File(requireNotNull(uri.path)), mode)
         } else {
-            context.contentResolver.openFileDescriptor(uri, "r")
+            context.contentResolver.openFileDescriptor(uri, if (write) "rw" else "r")
         }
     } catch (e: Exception) {
         android.util.Log.w("LaminaReader", "cannot open $uri", e)

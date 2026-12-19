@@ -173,7 +173,11 @@ class Recents(context: Context) {
         list.removeAll { it.id == r.id }
         unavailable.remove(r.id)
         thumbnails.forget(r.id)
-        runCatching { app.contentResolver.releasePersistableUriPermission(Uri.parse(r.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val uri = Uri.parse(r.uri)
+        val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { app.contentResolver.releasePersistableUriPermission(uri, rw) }.onFailure {
+            runCatching { app.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
         if (save) save()
     }
 
@@ -205,10 +209,16 @@ class Recents(context: Context) {
     companion object {
         private const val LIMIT = 60
 
-        /** Keeps the right to read a picked file after the app restarts (only for files from the system picker). */
+        /**
+         * Keeps the right to read a picked file after the app restarts (only for files from the system picker), and
+         * to write it (ink is saved into it) where the provider allows.
+         */
         fun keepAccess(context: Context, uri: Uri) {
             if (uri.scheme != "content") return
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, rw) }.onFailure {
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
         }
     }
 }

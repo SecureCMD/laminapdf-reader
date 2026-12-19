@@ -225,6 +225,41 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetDisplay(
     lpr_canvas_set_display(bridge(h)->canvas, &d);
 }
 
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetTool(JNIEnv*, jobject, jlong h, jint tool,
+                                                                            jint color, jfloat width, jfloat opacity) {
+    lpr_ink_style s;
+    lpr_ink_style_init(&s, lpr_tool(tool));
+    s.color = uint32_t(color) & 0xFFFFFFu;
+    if (width > 0) s.width = width;
+    if (opacity > 0) s.opacity = opacity;
+    lpr_canvas_set_tool(bridge(h)->canvas, lpr_tool(tool), &s);
+}
+
+JNIEXPORT jboolean JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeStylus(JNIEnv*, jobject, jlong h, jint phase,
+                                                                               jfloat x, jfloat y, jfloat pressure,
+                                                                               jboolean eraser, jlong timeNs) {
+    return lpr_canvas_stylus(bridge(h)->canvas, lpr_stylus_phase(phase), x, y, pressure, eraser ? 1 : 0, timeNs)
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeEditState(JNIEnv*, jobject, jlong h) {
+    return jint(lpr_canvas_edit_state(bridge(h)->canvas));
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeUndo(JNIEnv*, jobject, jlong h) {
+    lpr_canvas_undo(bridge(h)->canvas);
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeRedo(JNIEnv*, jobject, jlong h) {
+    lpr_canvas_redo(bridge(h)->canvas);
+}
+
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSaveFd(JNIEnv*, jobject, jlong h, jint fd,
+                                                                           jboolean append) {
+    return jint(lpr_canvas_save_fd(bridge(h)->canvas, fd, append ? 1 : 0));
+}
+
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeTrim(JNIEnv*, jobject, jlong h, jint level) {
     lpr_canvas_trim(bridge(h)->canvas, level);
 }
