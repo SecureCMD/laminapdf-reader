@@ -31,7 +31,8 @@ typedef struct lpr_canvas lpr_canvas;
 /* Events for the shell, called on the UI thread from within lpr_canvas_touch and the commands. */
 typedef enum lpr_canvas_event {
     LPR_EVENT_MENU = 1, /* a tap on the centre of a paged (or e-paper) screen: show or hide the menu    */
-    LPR_EVENT_PAGE = 2  /* the page read changed; value is the new page, 0-based                        */
+    LPR_EVENT_PAGE = 2, /* the page read changed; value is the new page, 0-based                        */
+    LPR_EVENT_LINK = 3  /* a tap on a link to a web address or e-mail: take it with lpr_canvas_take_link  */
 } lpr_canvas_event;
 
 typedef struct lpr_canvas_options {
@@ -95,6 +96,60 @@ void lpr_canvas_fit(lpr_canvas* canvas);
 /* Shows a point of a page, y from its top in 0..1 of its height: at the top of the screen when continuous;
    paged, the whole page. */
 void lpr_canvas_go_to(lpr_canvas* canvas, int page, float y);
+
+/* ---- links ------------------------------------------------------------------------------------------ */
+
+/* A tap on a link follows it: a place in the document is shown at once (LPR_EVENT_PAGE when the page
+   changes); a web address or e-mail sends LPR_EVENT_LINK, and the shell asks before opening it. Links to
+   other files, launches and scripts are not followed. */
+/* The address of the last tapped link (UTF-8, NUL-terminated, cut to cap) and forgets it. Returns the bytes
+   it needs without the NUL; 0 when there is none. */
+size_t lpr_canvas_take_link(lpr_canvas* canvas, char* buf, size_t cap);
+
+/* ---- search (any thread) --------------------------------------------------------------------------- */
+
+typedef struct lpr_search_options {
+    uint32_t size;
+    int match_case;       /* default 0                                                                  */
+    int match_diacritics; /* default 0: "e" also finds "é"                                              */
+    int whole_word;       /* default 0                                                                  */
+} lpr_search_options;
+
+void lpr_search_options_init(lpr_search_options* options);
+/* Searches the open document for query (UTF-8) on a worker thread, page by page in order; replaces any
+   search. Matches are highlighted on the pages as they are found. options may be NULL. The shell reads the
+   progress with lpr_canvas_search_state while it runs (there is no event). */
+lpr_status lpr_canvas_search(lpr_canvas* canvas, const char* query, const lpr_search_options* options);
+/* Stops the search and removes its highlights. Opening another document does it too. */
+void lpr_canvas_search_clear(lpr_canvas* canvas);
+
+typedef struct lpr_search_state {
+    uint32_t size;
+    int active;         /* a search was started and not cleared                                          */
+    int done;           /* every page has been searched                                                  */
+    int count;          /* matches found so far                                                          */
+    int pages_searched; /* pages searched so far                                                         */
+    int current;        /* the match shown, -1 for none                                                  */
+} lpr_search_state;
+
+void lpr_search_state_init(lpr_search_state* state);
+void lpr_canvas_search_state(lpr_canvas* canvas, lpr_search_state* out);
+
+typedef struct lpr_search_match {
+    uint32_t size;
+    int page;          /* 0-based                                                                       */
+    char snippet[256]; /* the line around the match, UTF-8, "…" where cut                               */
+    int match_offset;  /* the match in the snippet, bytes                                               */
+    int match_length;
+} lpr_search_match;
+
+void lpr_search_match_init(lpr_search_match* match);
+lpr_status lpr_canvas_search_get(lpr_canvas* canvas, int index, lpr_search_match* out);
+/* Makes a match the current one (highlighted more strongly) and shows it. */
+void lpr_canvas_search_show(lpr_canvas* canvas, int index);
+/* The next (direction > 0) or previous match, wrapping round, shown; with no current match the first one
+   from the page being read. Returns its index, -1 when there is none (yet). */
+int lpr_canvas_search_step(lpr_canvas* canvas, int direction);
 
 /* ---- contents (any thread) ------------------------------------------------------------------------- */
 

@@ -28,16 +28,22 @@
 #include "canvas_internal.h"
 #include "core_internal.h"
 #include "layout.h"
+#include "page_units.h"
 #include "scheduler.h"
+#include "search.h"
 #include "tiles.h"
 
 using namespace lpr::canvas;
 
 namespace {
 
-constexpr uint32_t kBackground = 0xFFE7EAEF;           // around the pages
-constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;     // e-paper: no grey band to flash
-constexpr uint32_t kPaper = 0xFFFFFFFF;                // a page whose tiles are not ready
+constexpr uint32_t kBackground = 0xFFE7EAEF;        // around the pages
+constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;  // e-paper: no grey band to flash
+constexpr uint32_t kPaper = 0xFFFFFFFF;
+constexpr uint32_t kHit = 0x73FFD400;         // search matches (45 % yellow)
+constexpr uint32_t kCurrentHit = 0x8CFF8C00;  // the match shown (55 % orange)
+constexpr double kLinkSlopDp =
+    6;  // links answer a little outside their area                // a page whose tiles are not ready
 constexpr size_t kTrimEngineBytes = size_t(16) << 20;  // decoded images kept per document under pressure
 constexpr double kUploadBudgetMs = 2.5;                // at least one tile per frame is uploaded
 constexpr double kWaitUploadBudgetMs = 40;             // e-paper at rest, page not final: nothing moves on screen
@@ -126,6 +132,13 @@ struct lpr_canvas {
 
     std::mutex statsMutex;  // guards the copies read by lpr_canvas_get_stats
     lpr_canvas_stats published{};
+
+    // Search: its worker stops before the document closes.
+    std::unique_ptr<Search> search;
+    // Links: the one a tap hit (inputMutex), and the last web address tapped for the shell (linkMutex).
+    PageLink tapped;
+    std::mutex linkMutex;
+    std::string pendingUri;
 };
 
 struct lpr_outline {
@@ -141,6 +154,7 @@ struct lpr_outline {
 namespace {
 
 void closeDocument(lpr_canvas* c) {
+    if (c->search) c->search->stop();
     c->scheduler->setDocument(nullptr, {});
     if (c->doc) lp_document_close(c->doc);
     c->doc = nullptr;
@@ -446,24 +460,6 @@ void lpr_canvas_go_to(lpr_canvas* c, int page, float y) {
     if (c) command(c, [&](Camera& cam) { cam.goToPoint(page, y); });
 }
 
-namespace {
-
-// Where a destination's view starts below the top of the page, 0..1 of its displayed height.
-float targetY(const lp_page_box& b, const lp_action& a) {
-    const double w = std::abs(b.x1 - b.x0), h = std::abs(b.y1 - b.y0);
-    double from = NAN, size = h;
-    switch (b.rotate) {
-        case 90: from = a.left - std::min(b.x0, b.x1), size = w; break;
-        case 180: from = a.top - std::min(b.y0, b.y1); break;
-        case 270: from = std::max(b.x0, b.x1) - a.left, size = w; break;
-        default: from = std::max(b.y0, b.y1) - a.top; break;
-    }
-    if (!std::isfinite(from) || !(size > 0)) return 0;
-    return float(std::clamp(from / size, 0.0, 1.0));
-}
-
-}  // namespace
-
 lpr_status lpr_canvas_outline(lpr_canvas* c, lpr_outline** out) {
     if (!c || !out) return LPR_ERR_ARGUMENT;
     *out = nullptr;
@@ -585,6 +581,63 @@ void lpr_canvas_stats_init(lpr_canvas_stats* s) {
     s->size = sizeof *s;
 }
 
+namespace {
+
+// Called by the camera with inputMutex held (from lpr_canvas_touch): the layout cannot change meanwhile.
+bool hitLink(lpr_canvas* c, double sx, double sy) {
+    const Camera& cam = c->camera;
+    if (c->layout.count() == 0) return false;
+    const double x = cam.x() + sx / cam.zoom(), y = cam.y() + sy / cam.zoom();
+    int first = 0, last = -1;
+    c->layout.pagesIn({x - 1, y - 1, 2, 2}, &first, &last);
+    const double slop = kLinkSlopDp * c->options.density / cam.zoom();  // layout units
+    std::vector<PageLink> links;
+    for (int i = first; i <= last; ++i) {
+        const Rect& pr = c->layout.page(i);
+        if (x < pr.x - slop || x > pr.right() + slop || y < pr.y - slop || y > pr.bottom() + slop) continue;
+        if (!c->scheduler->links(i, &links)) continue;
+        // The topmost link (the last drawn) whose area, a little larger for fingers, holds the point.
+        for (auto it = links.rbegin(); it != links.rend(); ++it)
+            for (const Rect& f : it->areas) {
+                const Rect r = onPage(pr, f);
+                if (x >= r.x - slop && x <= r.right() + slop && y >= r.y - slop && y <= r.bottom() + slop) {
+                    c->tapped = *it;
+                    return true;
+                }
+            }
+    }
+    return false;
+}
+
+void followLink(lpr_canvas* c) {
+    PageLink l;
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        l = std::move(c->tapped);
+        c->tapped = {};
+    }
+    if (l.kind == LP_ACTION_GOTO) {
+        command(c, [&](Camera& cam) { cam.goToPoint(l.page, l.y); });
+    } else if (l.kind == LP_ACTION_NAMED) {
+        command(c, [&](Camera& cam) {
+            const int n = c->layout.count(), p = cam.page();
+            if (n == 0) return;
+            if (l.name == "NextPage") cam.goToPage(std::min(n - 1, p + 1));
+            if (l.name == "PrevPage") cam.goToPage(std::max(0, p - 1));
+            if (l.name == "FirstPage") cam.goToPage(0);
+            if (l.name == "LastPage") cam.goToPage(n - 1);
+        });
+    } else if (l.kind == LP_ACTION_URI) {
+        {
+            std::lock_guard<std::mutex> lock(c->linkMutex);
+            c->pendingUri = l.uri;
+        }
+        if (c->options.event) c->options.event(c->options.event_user, LPR_EVENT_LINK, 0);
+    }
+}
+
+}  // namespace
+
 lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, lpr_canvas** out) {
     if (!core || !out || (options && options->size < sizeof(lpr_canvas_options))) return LPR_ERR_ARGUMENT;
     *out = nullptr;
@@ -604,6 +657,15 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
         if (wake) wake(user);
     });
     if (c->options.fling_time_constant > 0) c->camera.flingTau = c->options.fling_time_constant;
+    c->search = std::make_unique<Search>([c] {
+        // New highlights: the screen is out of date (on e-paper too).
+        {
+            std::lock_guard<std::mutex> lock(c->inputMutex);
+            c->refreshWanted = true;
+        }
+        if (c->options.wake) c->options.wake(c->options.wake_user);
+    });
+    c->camera.tapLink = [c](double sx, double sy) { return hitLink(c, sx, sy); };
     // Touch slop and fling thresholds scale with the screen density.
     c->camera.flingMinSpeed *= c->options.density;
     c->camera.flingStopSpeed *= c->options.density;
@@ -693,6 +755,7 @@ void lpr_canvas_touch(lpr_canvas* c, int count, const int32_t* ids, const float*
         after = c->camera.page();
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
+    if (action == Camera::Action::Link) followLink(c);
     if (!c->options.event) return;
     if (after != before) c->options.event(c->options.event_user, LPR_EVENT_PAGE, after);
     if (action == Camera::Action::Menu) c->options.event(c->options.event_user, LPR_EVENT_MENU, 0);
@@ -888,6 +951,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         c->backend->setTone(1.f + kDarknessGamma * display.text_darkness, display.saturation);
     }
     std::vector<std::pair<TileKey, uint32_t>> drawList;
+    std::vector<std::pair<Rect, bool>> highlights;
     for (int i = first; i <= last; ++i) {
         const Rect& pr = c->layout.page(i);
         int x, y, w, h;
@@ -909,6 +973,11 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
             const PageGrid g = pageGrid(c->pages[size_t(i)].box, pr.w, pr.h, k.level, T);
             toScreen(tileRect(pr, g, k.tx, k.ty, T), &x, &y, &w, &h);
             c->backend->drawTexture(tex, x, y, w, h);
+        }
+        c->search->onPage(i, &highlights);
+        for (const auto& [f, current] : highlights) {
+            toScreen(onPage(pr, f), &x, &y, &w, &h);
+            c->backend->blendRect(x, y, std::max(1, w), std::max(1, h), current ? kCurrentHit : kHit);
         }
     }
     if (present && c->backend) c->backend->end();
@@ -1050,3 +1119,128 @@ void waitIdle(lpr_canvas* c) {
 }
 
 }  // namespace lpr::canvas
+
+size_t lpr_canvas_take_link(lpr_canvas* c, char* buf, size_t cap) {
+    if (!c) return 0;
+    std::string uri;
+    {
+        std::lock_guard<std::mutex> lock(c->linkMutex);
+        uri.swap(c->pendingUri);
+    }
+    if (buf && cap > 0) {
+        size_t n = std::min(uri.size(), cap - 1);
+        while (n > 0 && n < uri.size() && (static_cast<unsigned char>(uri[n]) & 0xC0) == 0x80) --n;  // whole UTF-8
+        std::memcpy(buf, uri.data(), n);
+        buf[n] = '\0';
+    }
+    return uri.size();
+}
+
+void lpr_search_options_init(lpr_search_options* o) {
+    if (!o) return;
+    std::memset(o, 0, sizeof *o);
+    o->size = sizeof *o;
+}
+
+void lpr_search_state_init(lpr_search_state* s) {
+    if (!s) return;
+    std::memset(s, 0, sizeof *s);
+    s->size = sizeof *s;
+    s->current = -1;
+}
+
+void lpr_search_match_init(lpr_search_match* m) {
+    if (!m) return;
+    std::memset(m, 0, sizeof *m);
+    m->size = sizeof *m;
+}
+
+lpr_status lpr_canvas_search(lpr_canvas* c, const char* query, const lpr_search_options* options) {
+    if (!c || !query || (options && options->size < sizeof(lpr_search_options))) return LPR_ERR_ARGUMENT;
+    lp_search_options so;
+    lp_search_options_init(&so);
+    if (options) {
+        so.match_case = options->match_case;
+        so.match_diacritics = options->match_diacritics;
+        so.whole_word = options->whole_word;
+    }
+    std::lock_guard<std::mutex> lock(c->docMutex);  // the document stays open while the worker starts
+    if (!c->doc) return LPR_ERR_ARGUMENT;
+    if (!*query) {
+        c->search->stop();
+    } else {
+        std::vector<lp_page_box> boxes;
+        boxes.reserve(c->pages.size());
+        for (const PageSpec& p : c->pages) boxes.push_back(p.box);
+        c->search->start(c->doc, std::move(boxes), query, so);
+    }
+    {
+        std::lock_guard<std::mutex> input(c->inputMutex);
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+    return LPR_OK;
+}
+
+void lpr_canvas_search_clear(lpr_canvas* c) {
+    if (!c) return;
+    c->search->stop();
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+}
+
+void lpr_canvas_search_state(lpr_canvas* c, lpr_search_state* out) {
+    if (!c || !out || out->size < sizeof(lpr_search_state)) return;
+    out->active = c->search->active() ? 1 : 0;
+    out->done = c->search->done() ? 1 : 0;
+    out->count = c->search->count();
+    out->pages_searched = c->search->pagesSearched();
+    out->current = c->search->current();
+}
+
+lpr_status lpr_canvas_search_get(lpr_canvas* c, int index, lpr_search_match* out) {
+    if (!c || !out || out->size < sizeof(lpr_search_match)) return LPR_ERR_ARGUMENT;
+    SearchMatch m;
+    if (!c->search->get(index, &m)) return LPR_ERR_ARGUMENT;
+    out->page = m.page;
+    size_t n = std::min(m.snippet.size(), sizeof out->snippet - 1);
+    while (n > 0 && n < m.snippet.size() && (static_cast<unsigned char>(m.snippet[n]) & 0xC0) == 0x80) --n;
+    std::memcpy(out->snippet, m.snippet.data(), n);
+    out->snippet[n] = '\0';
+    out->match_offset = std::min(m.offset, int(n));
+    out->match_length = std::max(0, std::min(m.length, int(n) - out->match_offset));
+    return LPR_OK;
+}
+
+void lpr_canvas_search_show(lpr_canvas* c, int index) {
+    if (!c) return;
+    SearchMatch m;
+    if (!c->search->get(index, &m)) return;
+    c->search->setCurrent(index);
+    const double top = m.rects.empty() ? 0 : m.rects.front().y;
+    command(c, [&](Camera& cam) {
+        if (m.page < 0 || m.page >= c->layout.count()) return;
+        // Continuous: the match a third of the way down the screen, not at its very top.
+        const double screen = cam.viewHeight() / cam.zoom() / std::max(1.0, c->layout.page(m.page).h);
+        cam.goToPoint(m.page, float(std::max(0.0, top - screen / 3)));
+        c->refreshWanted = true;
+    });
+}
+
+int lpr_canvas_search_step(lpr_canvas* c, int direction) {
+    if (!c) return -1;
+    const int n = c->search->count();
+    if (n == 0) return -1;
+    int i = c->search->current();
+    if (i < 0) {
+        i = c->search->firstFrom(lpr_canvas_current_page(c));
+        if (direction < 0) i = (i + n - 1) % n;
+    } else {
+        i = direction < 0 ? (i + n - 1) % n : (i + 1) % n;
+    }
+    lpr_canvas_search_show(c, i);
+    return i;
+}

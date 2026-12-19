@@ -25,6 +25,8 @@ public:
     virtual void begin(int width, int height, uint32_t argb) = 0;
     virtual void fillRect(int x, int y, int w, int h, uint32_t argb) = 0;
     virtual void drawTexture(uint32_t texture, int x, int y, int w, int h) = 0;
+    // A rectangle blended over what is drawn (alpha in the top byte, colour not premultiplied).
+    virtual void blendRect(int x, int y, int w, int h, uint32_t argb) { fillRect(x, y, w, h, argb); }
     // Tone for the textures drawn after it in this frame: each colour channel raised to 'gamma' (above 1
     // darkens grey and anti-aliased edges, white and black stay), then saturation scaled around the luma.
     virtual void setTone(float gamma, float saturation) {

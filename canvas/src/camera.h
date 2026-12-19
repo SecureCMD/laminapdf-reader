@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "geometry.h"
@@ -47,7 +48,10 @@ public:
     double swipeMin = 0.12;        // of the screen width: a shorter drag at fit is not a swipe
     double stepOverlap = 0.05;     // of the screen kept in view when reading a zoomed page step by step
 
-    enum class Action { None, Menu };
+    enum class Action { None, Menu, Link };
+    // Asked on a single tap (screen pixels) before page turns, menus and double taps: true when the tap hit
+    // a link, which the caller then follows.
+    std::function<bool(double sx, double sy)> tapLink;
 
     void setLayout(const Layout* layout) { layout_ = layout; }
     void resize(int w, int h);

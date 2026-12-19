@@ -18,10 +18,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
 
+#include "geometry.h"
 #include "tiles.h"
 
 namespace lpr::canvas {
@@ -30,6 +32,16 @@ struct RenderedTile {
     TileKey key;
     int width = 0, height = 0;
     std::vector<uint8_t> pixels;  // LP_PIXEL_NATIVE, stride width * 4
+};
+
+// A link of a page: where it is (fractions of the displayed page) and what it does.
+struct PageLink {
+    std::vector<Rect> areas;
+    lp_action_kind kind = LP_ACTION_NONE;
+    int page = -1;     // LP_ACTION_GOTO: the target page
+    float y = 0;       // and where its view starts, 0..1 of the page height
+    std::string uri;   // LP_ACTION_URI
+    std::string name;  // LP_ACTION_NAMED: NextPage, PrevPage, FirstPage, LastPage
 };
 
 struct PageSpec {
@@ -64,6 +76,8 @@ public:
     int rendered() const { return rendered_.load(); }
     double renderMsAverage() const;
     int pagesLoaded() const;
+    // The links of a page that has been loaded for drawing; false when it has not been loaded yet.
+    bool links(int page, std::vector<PageLink>* out) const;
     int tileSize() const { return tileSize_; }
 
 private:
@@ -101,6 +115,7 @@ private:
         uint64_t lastUse;
     };
     std::map<int, CachedPage> pageCache_;
+    std::map<int, std::vector<PageLink>> links_;  // every page loaded since the document was set
     uint64_t useClock_ = 0;
     static constexpr size_t kPagesKept = 8;
 

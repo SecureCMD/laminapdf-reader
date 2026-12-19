@@ -140,6 +140,13 @@ public:
         quad(x, y, w, h);
     }
 
+    void blendRect(int x, int y, int w, int h, uint32_t argb) override {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        fillRect(x, y, w, h, argb);
+        glDisable(GL_BLEND);
+    }
+
     void drawTexture(uint32_t t, int x, int y, int w, int h) override {
         glUniform1f(uTextured_, 1.f);
         glBindTexture(GL_TEXTURE_2D, t);

@@ -7,6 +7,8 @@
 
 #include "scheduler.h"
 
+#include "page_units.h"
+
 #include <algorithm>
 #include <chrono>
 
@@ -17,6 +19,58 @@
 #endif
 
 namespace lpr::canvas {
+
+namespace {
+
+// The links of a loaded page, resolved: named destinations become pages, areas fractions of the page.
+std::vector<PageLink> pageLinks(lp_document* doc, lp_page* page, const lp_page_box& box,
+                                const std::vector<PageSpec>& pages) {
+    std::vector<PageLink> out;
+    lp_links* links = nullptr;
+    if (lp_page_links(page, &links) != LP_OK || !links) return out;
+    const int n = lp_links_count(links);
+    std::vector<lp_quad> quads;
+    for (int i = 0; i < n; ++i) {
+        lp_link l;
+        lp_link_init(&l);
+        lp_action a;
+        lp_action_init(&a);
+        if (lp_links_get(links, i, &l) != LP_OK || lp_links_action(links, i, &a) != LP_OK) continue;
+        PageLink pl;
+        pl.kind = a.kind;
+        if (a.kind == LP_ACTION_GOTO && a.page < 0 && a.name) {
+            lp_action d;
+            lp_action_init(&d);
+            if (lp_document_find_dest(doc, a.name, &d) == LP_OK) a = d;
+        }
+        if (a.kind == LP_ACTION_GOTO) {
+            if (a.page < 0 || size_t(a.page) >= pages.size()) continue;
+            pl.page = a.page;
+            pl.y = targetY(pages[size_t(a.page)].box, a);
+        } else if (a.kind == LP_ACTION_URI) {
+            if (!a.uri) continue;
+            pl.uri = a.uri;
+        } else if (a.kind == LP_ACTION_NAMED) {
+            if (!a.name) continue;
+            pl.name = a.name;
+        } else {
+            continue;  // other documents, launching files and scripts are not followed
+        }
+        if (l.quad_count > 0) {
+            quads.resize(size_t(l.quad_count));
+            const int q = lp_links_quads(links, i, quads.data(), l.quad_count);
+            for (int k = 0; k < std::min(q, l.quad_count); ++k) pl.areas.push_back(quadFraction(box, quads[size_t(k)]));
+        } else {
+            const lp_quad q{l.x0, l.y0, l.x1, l.y0, l.x1, l.y1, l.x0, l.y1};
+            pl.areas.push_back(quadFraction(box, q));
+        }
+        out.push_back(std::move(pl));
+    }
+    lp_links_close(links);
+    return out;
+}
+
+}  // namespace
 
 Scheduler::Scheduler(int threads, int tileSize, std::function<void()> wake)
     : tileSize_(tileSize), wake_(std::move(wake)) {
@@ -49,6 +103,7 @@ void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages) {
     lock.lock();
     doc_ = doc;
     pages_ = std::move(pages);
+    links_.clear();
     rendered_ = 0;
     renderMicros_ = 0;
 }
@@ -194,6 +249,14 @@ void Scheduler::worker() {
     }
 }
 
+bool Scheduler::links(int page, std::vector<PageLink>* out) const {
+    std::lock_guard<std::mutex> lock(m_);
+    auto it = links_.find(page);
+    if (it == links_.end()) return false;
+    *out = it->second;
+    return true;
+}
+
 void Scheduler::render(const TileKey& key, uint64_t generation) {
     const auto start = std::chrono::steady_clock::now();
     std::shared_ptr<PageSlot> slot, evicted;
@@ -208,14 +271,21 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
     }
     evicted.reset();
     lp_page* page;
+    bool loaded = false;
     {
         std::lock_guard<std::mutex> lock(slot->m);
         if (!slot->page && !slot->failed) {
             lp_load_options lo;
             lp_load_options_init(&lo);
             if (lp_page_load(doc, key.page, &lo, &slot->page) != LP_OK) slot->failed = true;
+            loaded = slot->page != nullptr;
         }
         page = slot->page;
+    }
+    if (loaded) {
+        std::vector<PageLink> links = pageLinks(doc, page, spec.box, pages_);
+        std::lock_guard<std::mutex> lock(m_);
+        if (generation == generation_) links_[key.page] = std::move(links);
     }
 
     const PageGrid grid = pageGrid(spec.box, spec.width, spec.height, key.level, tileSize_);

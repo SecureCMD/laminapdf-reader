@@ -66,6 +66,12 @@ struct Recorder : Backend {
         fills = draws = 0;
     }
     void fillRect(int, int, int, int, uint32_t) override { ++fills; }
+    int blends = 0;
+    uint32_t lastBlend = 0;
+    void blendRect(int, int, int, int, uint32_t argb) override {
+        ++blends;
+        lastBlend = argb;
+    }
     void drawTexture(uint32_t t, int, int, int, int) override {
         CHECK(textures.count(t) == 1);
         ++draws;
@@ -917,4 +923,131 @@ TEST_CASE("contents: the outline with its targets, going to a section and the se
     lpr_outline_close(o);
     std::filesystem::remove(path);
     std::filesystem::remove(plain);
+}
+
+namespace {
+
+std::string textLine(const std::string& text, double y) {
+    return "BT /F1 24 Tf 72 " + std::to_string(y) + " Td (" + text + ") Tj ET\n";
+}
+
+lpr_search_state searchUntilDone(lpr_canvas* canvas) {
+    lpr_search_state s;
+    lpr_search_state_init(&s);
+    for (int i = 0; i < 500; ++i) {
+        lpr_canvas_search_state(canvas, &s);
+        if (s.done) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return s;
+}
+
+void tap(lpr_canvas* canvas, float x, float y, int64_t& t) {
+    const int32_t id = 1;
+    const float xy[2] = {x, y};
+    lpr_canvas_touch(canvas, 1, &id, xy, t, 0);
+    t += 50'000'000;
+    lpr_canvas_touch(canvas, 0, nullptr, nullptr, t, 0);
+    t += 16'666'667;
+}
+
+}  // namespace
+
+TEST_CASE("search finds text on every page, highlights it and steps through it") {
+    std::vector<lpr::test::FixturePage> pages(6);
+    for (auto& p : pages) p.content = textLine("plain hay", 700);
+    pages[1].content += textLine("a needle here", 400);
+    pages[4].content += textLine("needle and Needle", 400);
+    const std::string path = writeTemp("lpr_canvas_search.pdf", lpr::test::makePdfPages(pages));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    CHECK_EQ(lpr_canvas_search(f.canvas, "needle", nullptr), LPR_OK);
+    lpr_search_state s = searchUntilDone(f.canvas);
+    CHECK_EQ(s.done, 1);
+    CHECK_EQ(s.active, 1);
+    CHECK_EQ(s.count, 3);  // case is ignored by default
+    CHECK_EQ(s.pages_searched, 6);
+    CHECK_EQ(s.current, -1);
+    lpr_search_match m;
+    lpr_search_match_init(&m);
+    CHECK_EQ(lpr_canvas_search_get(f.canvas, 0, &m), LPR_OK);
+    CHECK_EQ(m.page, 1);
+    CHECK_EQ(std::string(m.snippet).substr(size_t(m.match_offset), size_t(m.match_length)), std::string("needle"));
+    CHECK_EQ(lpr_canvas_search_get(f.canvas, 3, &m), LPR_ERR_ARGUMENT);
+    // From page 2, the next match is on page 4; then the next one, then round to the first.
+    lpr_canvas_go_to_page(f.canvas, 2);
+    CHECK_EQ(lpr_canvas_search_step(f.canvas, 1), 1);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 4);
+    CHECK_EQ(lpr_canvas_search_step(f.canvas, 1), 2);
+    CHECK_EQ(lpr_canvas_search_step(f.canvas, 1), 0);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 1);
+    CHECK_EQ(lpr_canvas_search_step(f.canvas, -1), 2);
+    // The matches on screen are drawn over the page, the current one in its own colour.
+    f.rec->blends = 0;
+    f.settle(t);
+    t += 16'666'667;
+    lpr_canvas_refresh(f.canvas, 0);
+    lpr_canvas_draw(f.canvas, t);
+    CHECK(f.rec->blends >= 1);
+    // Case matters when asked.
+    lpr_search_options o;
+    lpr_search_options_init(&o);
+    o.match_case = 1;
+    CHECK_EQ(lpr_canvas_search(f.canvas, "Needle", &o), LPR_OK);
+    s = searchUntilDone(f.canvas);
+    CHECK_EQ(s.count, 1);
+    lpr_canvas_search_clear(f.canvas);
+    lpr_canvas_search_state(f.canvas, &s);
+    CHECK_EQ(s.active, 0);
+    CHECK_EQ(s.count, 0);
+    f.rec->blends = 0;
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);
+    CHECK_EQ(f.rec->blends, 0);
+    // A search running when the document closes stops first.
+    CHECK_EQ(lpr_canvas_search(f.canvas, "hay", nullptr), LPR_OK);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_search_state(f.canvas, &s);
+    CHECK_EQ(s.active, 0);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("a tap on a link goes to its page, and a web link asks the shell") {
+    std::vector<lpr::test::FixturePage> pages(5);
+    for (auto& p : pages) p.content = textLine("page", 700);
+    pages[0].annots = {
+        "<< /Type /Annot /Subtype /Link /Rect [72 692 540 772] /A << /S /URI /URI (https://example.org/a) >> >>",
+        "<< /Type /Annot /Subtype /Link /Rect [72 300 540 500] /Dest [{P3} /XYZ 0 396 0] >>",
+    };
+    const std::string path = writeTemp("lpr_canvas_links.pdf", lpr::test::makePdfPages(pages));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);  // page 0 drawn: its links are known
+    // At fit width the zoom is 800 / (612 + 2 gaps); the page starts one gap down.
+    const double z = 800.0 / (612 + 2 * Layout::kGap);
+    auto sy = [&](double pdfY) { return float((Layout::kGap + (792 - pdfY)) * z); };
+    tap(f.canvas, 400, sy(730), t);
+    CHECK(!f.events.empty());
+    CHECK_EQ(f.events.back().first, int(LPR_EVENT_LINK));
+    char buf[64];
+    CHECK_EQ(lpr_canvas_take_link(f.canvas, buf, sizeof buf), size_t(21));
+    CHECK_EQ(std::string(buf), std::string("https://example.org/a"));
+    CHECK_EQ(lpr_canvas_take_link(f.canvas, buf, sizeof buf), size_t(0));  // taken
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 0);
+    // An internal link: page 3, half way down.
+    tap(f.canvas, 400, sy(400), t);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 3);
+    CHECK_EQ(f.events.back().first, int(LPR_EVENT_PAGE));
+    CHECK_EQ(f.events.back().second, 3);
+    // A tap away from links does nothing of the kind.
+    const size_t before = f.events.size();
+    f.settle(t);
+    tap(f.canvas, 400, 300, t);
+    CHECK_EQ(f.events.size(), before);
+    std::filesystem::remove(path);
 }
