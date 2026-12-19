@@ -25,6 +25,8 @@ void Camera::resize(int w, int h) {
             fitPage();
         else
             fitWidth();
+        if (pendingPage_ > 0 || pendingY_ > 0) goToPoint(pendingPage_, pendingY_);
+        pendingPage_ = -1;
         return;
     }
     if (atFit) {
@@ -89,6 +91,8 @@ void Camera::relayout(int page) {
 void Camera::goToPage(int page) {
     if (!layout_ || layout_->count() == 0) return;
     page = std::clamp(page, 0, layout_->count() - 1);
+    pendingPage_ = vw_ <= 1 ? page : -1;
+    pendingY_ = 0;
     flinging_ = zooming_ = false;
     if (paged_) {
         page_ = layout_->spreadFirst(layout_->spreadOf(page));
@@ -110,9 +114,19 @@ void Camera::goToPoint(int page, double y) {
     if (paged_ || !(y > 0)) return goToPage(page);
     page = std::clamp(page, 0, layout_->count() - 1);
     goToPage(page);
+    if (pendingPage_ >= 0) pendingY_ = std::min(y, 1.0);
     const Rect& r = layout_->page(page);
     y_ = r.y + std::min(y, 1.0) * r.h - Layout::kGap;
     clamp();
+}
+
+int Camera::readingPoint(double* y) const {
+    *y = 0;
+    const int p = page();
+    if (!layout_ || layout_->count() == 0 || paged_ || layout_->horizontal()) return p;
+    const Rect& r = layout_->page(p);
+    if (r.h > 0) *y = std::clamp((y_ + Layout::kGap - r.y) / r.h, 0.0, 1.0);
+    return p;
 }
 
 void Camera::turn(int delta) {

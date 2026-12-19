@@ -630,6 +630,51 @@ TEST_CASE("changing the layout keeps the page being read") {
     std::filesystem::remove(path);
 }
 
+TEST_CASE("the reading point and the fingerprint bring a document back where it was left") {
+    const std::string path =
+        writeTemp("lpr_canvas_resume.pdf", lpr::test::makePdf(12, "Resume", 612, 792, "0 g 72 72 200 200 re f"));
+    Fixture f;
+    char id[65] = "x";
+    CHECK_EQ(lpr_canvas_fingerprint(f.canvas, id), 0);
+    CHECK_EQ(std::string(id), std::string());
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 1000, 800);
+    CHECK_EQ(lpr_canvas_fingerprint(f.canvas, id), 1);
+    lpr_document_summary summary;
+    lpr_document_summary_init(&summary);
+    CHECK_EQ(lpr_summarize_file(f.core, path.c_str(), nullptr, &summary), LPR_OK);
+    CHECK_EQ(std::string(id), std::string(summary.fingerprint));
+
+    float y = -1;
+    CHECK_EQ(lpr_canvas_reading_point(f.canvas, &y), 0);
+    CHECK(std::abs(y) < 0.01f);
+    lpr_canvas_go_to(f.canvas, 7, 0.4f);
+    CHECK_EQ(lpr_canvas_reading_point(f.canvas, &y), 7);
+    CHECK(std::abs(y - 0.4f) < 0.01f);
+    CHECK_EQ(lpr_canvas_reading_point(f.canvas, nullptr), 7);
+
+    // Coming back: a new canvas on the same file, sent to the saved point.
+    Fixture g;
+    CHECK_EQ(lpr_canvas_open_file(g.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(g.canvas, 1000, 800);
+    lpr_canvas_go_to(g.canvas, 7, y);
+    float back = 0;
+    CHECK_EQ(lpr_canvas_reading_point(g.canvas, &back), 7);
+    CHECK(std::abs(back - y) < 0.01f);
+
+    // The shell may send it before the view has a size.
+    Fixture h;
+    CHECK_EQ(lpr_canvas_open_file(h.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_go_to(h.canvas, 7, y);
+    lpr_canvas_resize(h.canvas, 1000, 800);
+    CHECK_EQ(lpr_canvas_reading_point(h.canvas, &back), 7);
+    CHECK(std::abs(back - y) < 0.01f);
+
+    lpr_canvas_set_paged(f.canvas, 1);  // paged: the whole page
+    CHECK_EQ(lpr_canvas_reading_point(f.canvas, &y), 7);
+    CHECK_EQ(y, 0.0f);
+}
+
 TEST_CASE("wheel scrolling and pointer zoom") {
     const std::string path =
         writeTemp("lpr_canvas_scroll.pdf", lpr::test::makePdf(12, "Scroll", 612, 792, "0 g 72 72 200 200 re f"));

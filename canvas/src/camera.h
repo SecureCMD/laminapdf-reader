@@ -73,6 +73,9 @@ public:
     void goToPage(int page);
     // A point y (0..1 of the page height) at the top of the screen; paged, the whole page.
     void goToPoint(int page, double y);
+    // The inverse of goToPoint: the page read, and in *y the point of it at the top of the screen (0 when paged or
+    // reading across).
+    int readingPoint(double* y) const;
     void fitPage();  // paged mode: the whole page on screen
     double fitPageZoom() const;
 
@@ -120,6 +123,9 @@ private:
     bool paged_ = false;
     int page_ = 0;  // paged mode: the first page of the spread read
     int vw_ = 1, vh_ = 1;
+    // A place asked for before the view had a size, shown once it has one.
+    int pendingPage_ = -1;
+    double pendingY_ = 0;
     double x_ = 0, y_ = 0, zoom_ = 1;
 
     size_t lastCount_ = 0;

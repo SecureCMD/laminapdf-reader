@@ -98,6 +98,12 @@ void lpr_canvas_fit(lpr_canvas* canvas);
 /* Shows a point of a page, y from its top in 0..1 of its height: at the top of the screen when continuous;
    paged, the whole page. */
 void lpr_canvas_go_to(lpr_canvas* canvas, int page, float y);
+/* Where reading is, to come back to it with lpr_canvas_go_to: returns the page and puts in *y (which may be NULL)
+   the point of it at the top of the screen; 0 when paged or reading across. */
+int lpr_canvas_reading_point(lpr_canvas* canvas, float* y);
+/* The identity of the open document's bytes, 64 hexadecimal digits and a NUL, as in lpr_document_summary: the key
+   for remembered positions. Returns 0, with an empty string, when no document is open. */
+int lpr_canvas_fingerprint(lpr_canvas* canvas, char out[65]);
 
 /* ---- links ------------------------------------------------------------------------------------------ */
 
