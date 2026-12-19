@@ -156,6 +156,7 @@ struct FixturePage {
 struct FixtureExtras {
     std::string catalog;    // added to the catalog dictionary
     std::string resources;  // added to every page's resources
+    std::string page;       // added to every page's dictionary
     std::vector<std::string> objects;
 };
 
@@ -191,7 +192,7 @@ inline std::string makePdfPages(const std::vector<FixturePage>& pages, double wi
         for (size_t k = 0; k < p.annots.size(); ++k) annots += ref(self + 2 + int(k)) + " ";
         objs.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + std::to_string(width) + " " +
                        std::to_string(height) + "] /Resources << /Font << /F1 3 0 R >> " + fill(extras.resources) +
-                       " >> /Contents " + ref(self + 1) +
+                       " >> " + fill(extras.page) + " /Contents " + ref(self + 1) +
                        (annots.empty() ? std::string() : " /Annots [" + annots + "]") + " >>");
         objs.push_back("<< /Length " + std::to_string(p.content.size()) + " >>\nstream\n" + p.content + "\nendstream");
         for (const auto& a : p.annots) objs.push_back(fill(a));

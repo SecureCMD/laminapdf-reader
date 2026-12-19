@@ -105,6 +105,32 @@ int lpr_canvas_reading_point(lpr_canvas* canvas, float* y);
    for remembered positions. Returns 0, with an empty string, when no document is open. */
 int lpr_canvas_fingerprint(lpr_canvas* canvas, char out[65]);
 
+/* ---- the document's own wishes and its file ------------------------------------------------------------ */
+
+/* How the file asks to be shown: the app may use these as the document's defaults; the reader's choice wins. */
+typedef struct lpr_document_prefs {
+    uint32_t size;
+    int right_to_left; /* pages are read right to left                                                      */
+    int spreads;       /* -1 the file says nothing, 0 one page, 1 two pages side by side, 2 two pages with the
+                          first alone (odd pages on the right)                                               */
+    int show_title;    /* show the title rather than the file name                                          */
+    char title[256];   /* the document's title (UTF-8, cut at a character); "" when it has none             */
+} lpr_document_prefs;
+
+void lpr_document_prefs_init(lpr_document_prefs* prefs);
+/* Returns 0 when no document is open. */
+int lpr_canvas_document_prefs(lpr_canvas* canvas, lpr_document_prefs* out);
+
+typedef enum lpr_file_state {
+    LPR_FILE_UNCHANGED = 0,
+    LPR_FILE_CHANGED = 1, /* its size or modification time differs: open it again to see the new version     */
+    LPR_FILE_MISSING = 2, /* it is gone (what is open stays readable)                                         */
+    LPR_FILE_UNKNOWN = 3  /* no document, or the file cannot be examined                                       */
+} lpr_file_state;
+
+/* Whether the open document's file changed since it was opened (check when the app comes back). */
+lpr_file_state lpr_canvas_file_state(lpr_canvas* canvas);
+
 /* ---- links ------------------------------------------------------------------------------------------ */
 
 /* A tap on a link follows it: a place in the document is shown at once (LPR_EVENT_PAGE when the page

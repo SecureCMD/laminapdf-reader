@@ -48,6 +48,9 @@ typedef struct lpr_core_options {
                               again at once; created if missing. A folder the system may clear and does not
                               back up. NULL: none                                                           */
     uint64_t cache_limit;  /* bytes it may use; 0 = 1 GB                                                    */
+    const char* font_dir;  /* folder (UTF-8) with the substitute fonts for text whose font the file does not
+                              carry (the Liberation families, as LiberationSans-Regular.ttf and so on).
+                              NULL: none, and such text is not drawn                                         */
 } lpr_core_options;
 
 void lpr_core_options_init(lpr_core_options* options);

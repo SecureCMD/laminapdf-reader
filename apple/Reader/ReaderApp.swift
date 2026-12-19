@@ -56,7 +56,7 @@ struct RootView: View {
 
     var body: some View {
         if let doc = model.document {
-            ViewerView(doc: doc)
+            ViewerView(doc: doc).id(ObjectIdentifier(doc))
         } else {
             LibraryView()
         }
@@ -105,7 +105,11 @@ final class OpenDocument: ObservableObject, Identifiable {
     let canvas: NativeCanvas
     let name: String
     let pageCount: Int
-    private let url: URL
+    /// How the file asks to be shown, read when it opened.
+    let prefs: DocumentPrefs?
+    /// What the toolbar shows: the document's title when the file asks for it, else the file name.
+    var title: String { prefs?.title ?? name }
+    let url: URL
     private let scoped: Bool
     @Published var page: Int = 0
     @Published var outline: Outline?
@@ -122,6 +126,7 @@ final class OpenDocument: ObservableObject, Identifiable {
         self.scoped = scoped
         name = url.deletingPathExtension().lastPathComponent
         pageCount = canvas.pageCount
+        prefs = canvas.documentPrefs()
         canvas.onPage = { [weak self] p in
             self?.page = p
             self?.onRead?()
@@ -145,6 +150,8 @@ final class ReaderModel: ObservableObject {
     @Published var document: OpenDocument?
     @Published var error: String?
     @Published var opening = false
+    /// A short message over the page (the document was opened again, for example).
+    @Published var notice: String?
     private let recentsKey = "recents"
     private var observers: [NSObjectProtocol] = []
 
@@ -153,10 +160,21 @@ final class ReaderModel: ObservableObject {
            let list = try? JSONDecoder().decode([Recent].self, from: data) {
             recents = list
         }
+        // Page images saved before the substitute fonts shipped lack such text: start the cache afresh, once.
+        if UserDefaults.standard.integer(forKey: "pageCacheFonts") != 1 {
+            let pages = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("pages", isDirectory: true)
+            try? FileManager.default.removeItem(at: pages)
+            UserDefaults.standard.set(1, forKey: "pageCacheFonts")
+        }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil,
                                             queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.trim(level: 2) }
+        })
+        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil,
+                                            queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadIfChanged() }
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
                                             queue: .main) { [weak self] _ in
@@ -183,7 +201,18 @@ final class ReaderModel: ObservableObject {
         ProcessInfo.processInfo.physicalMemory <= UInt64(4.5 * 1024 * 1024 * 1024) ? 48 << 20 : 192 << 20
     }
 
-    func open(_ url: URL) {
+    /// Back in the app: if the open document's file changed meanwhile, show the new version where reading was.
+    private func reloadIfChanged() {
+        guard let doc = document, doc.canvas.fileChanged() else { return }
+        let point = doc.canvas.readingPoint()
+        saveReading()
+        open(doc.url, at: point) { [weak self] in
+            self?.notice = "The document changed and was opened again"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self?.notice = nil }
+        }
+    }
+
+    func open(_ url: URL, at point: (page: Int, y: Float)? = nil, then: (() -> Void)? = nil) {
         let scoped = url.startAccessingSecurityScopedResource()
         let pages = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("pages", isDirectory: true).path
@@ -206,13 +235,17 @@ final class ReaderModel: ObservableObject {
                 let doc = OpenDocument(canvas: canvas, url: url, scoped: scoped)
                 doc.fingerprint = canvas.fingerprint()
                 // Back where reading stopped.
-                if let entry = self.remember(url, pages: doc.pageCount, fingerprint: doc.fingerprint),
-                   entry.page > 0 || entry.y > 0 {
+                let entry = self.remember(url, pages: doc.pageCount, fingerprint: doc.fingerprint)
+                if let point {
+                    canvas.goTo(page: point.page, y: point.y)
+                    doc.page = canvas.currentPage
+                } else if let entry, entry.page > 0 || entry.y > 0 {
                     canvas.goTo(page: entry.page, y: entry.y)
                     doc.page = canvas.currentPage
                 }
                 doc.onRead = { [weak self] in self?.saveReading() }
                 self.document = doc
+                then?()
                 Task.detached(priority: .utility) {
                     let outline = canvas.outline()
                     await MainActor.run { doc.outline = outline }

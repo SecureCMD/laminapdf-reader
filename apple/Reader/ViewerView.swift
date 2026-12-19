@@ -32,8 +32,19 @@ struct ViewerView: View {
     @AppStorage("rightToLeft") private var rightToLeft = false
     @AppStorage("pageLook") private var pageLook = PageLook.normal.rawValue
 
+    // What the file asks for, for this document only, until the reader picks otherwise in the View menu.
+    @State private var fileSpreads: PageLayout.Spreads?
+    @State private var fileRightToLeft: Bool?
+
     private var layout: PageLayout {
-        PageLayout(spreads: PageLayout.Spreads(rawValue: spreads) ?? .single, across: across, rightToLeft: rightToLeft)
+        PageLayout(spreads: fileSpreads ?? PageLayout.Spreads(rawValue: spreads) ?? .single, across: across,
+                   rightToLeft: fileRightToLeft ?? rightToLeft)
+    }
+    private var spreadsChoice: Binding<String> {
+        Binding(get: { layout.spreads.rawValue }, set: { fileSpreads = nil; spreads = $0 })
+    }
+    private var rightToLeftChoice: Binding<Bool> {
+        Binding(get: { layout.rightToLeft }, set: { fileRightToLeft = nil; rightToLeft = $0 })
     }
     private let poll = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
 
@@ -66,6 +77,14 @@ struct ViewerView: View {
                 }
                 ZStack(alignment: .bottom) {
                     CanvasSurface(canvas: doc.canvas).ignoresSafeArea(edges: .bottom)
+                    if let notice = model.notice {
+                        Text(notice)
+                            .font(.callout)
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                            .padding(.bottom, 72)
+                            .allowsHitTesting(false)
+                    }
                     Text("\(doc.page + 1) / \(doc.pageCount)")
                         .font(.footnote).monospacedDigit()
                         .padding(.horizontal, 12).padding(.vertical, 6)
@@ -135,6 +154,11 @@ struct ViewerView: View {
             }
             // Debug: `-layers` opens the layer panel.
             if hasLayers && args.contains("-layers") { layers = true }
+            if let p = doc.prefs {
+                if p.rightToLeft { fileRightToLeft = true }
+                // Two pages side by side only where they fit.
+                if docked, let s = p.spreads { fileSpreads = s }
+            }
             doc.canvas.setLayout(layout)
             // Debug: `-look sepia|night` sets how pages look.
             if let i = args.firstIndex(of: "-look"), i + 1 < args.count {
@@ -173,7 +197,7 @@ struct ViewerView: View {
             }
             Spacer()
             VStack(spacing: 0) {
-                Text(doc.name).font(.headline).lineLimit(1)
+                Text(doc.title).font(.headline).lineLimit(1)
                 Text("\(doc.pageCount) pages").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -193,7 +217,7 @@ struct ViewerView: View {
                 .keyboardShortcut("f", modifiers: .command)
                 .accessibilityLabel("Search")
             Menu("View") {
-                Picker("Pages", selection: $spreads) {
+                Picker("Pages", selection: spreadsChoice) {
                     Text("One page").tag(PageLayout.Spreads.single.rawValue)
                     Text("Two pages").tag(PageLayout.Spreads.pairs.rawValue)
                     Text("Two pages, cover alone").tag(PageLayout.Spreads.cover.rawValue)
@@ -202,7 +226,7 @@ struct ViewerView: View {
                     Text("Scroll down").tag(false)
                     Text("Scroll across").tag(true)
                 }
-                Toggle("Right to left", isOn: $rightToLeft)
+                Toggle("Right to left", isOn: rightToLeftChoice)
                 Picker("Page look", selection: $pageLook) {
                     Text("Normal pages").tag(PageLook.normal.rawValue)
                     Text("Sepia pages").tag(PageLook.sepia.rawValue)

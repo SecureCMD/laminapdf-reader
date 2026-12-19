@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -107,6 +108,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // Debug builds: create the app's own files folder, where test documents are copied with adb.
         if (BuildConfig.DEBUG) getExternalFilesDir(null)
+        NativeCanvas.useFonts(this)
         pending = documentFrom(intent)
         val settings = ReaderSettings(this)
         val recents = Recents(this)
@@ -170,7 +172,18 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
     var pageCount by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var epaperSettings by remember { mutableStateOf(false) }
-    val title = remember(uri) { displayName(context, uri) }
+    val fileName = remember(uri) { displayName(context, uri) }
+    // What the file asks for, for this document only, until the reader picks otherwise in the View menu.
+    var fileRightToLeft by remember { mutableStateOf<Boolean?>(null) }
+    var fileSpreads by remember { mutableStateOf<Int?>(null) }
+    var docTitle by remember { mutableStateOf<String?>(null) }
+    val title = docTitle ?: fileName
+    val spreads = fileSpreads ?: settings.spreads
+    val rightToLeft = fileRightToLeft ?: settings.rightToLeft
+    // Size and modification time when opened; a different stamp on return opens the new version.
+    var stamp by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var generation by remember { mutableIntStateOf(0) }
+    var updated by remember { mutableStateOf(false) }
     val epaper = settings.epaper
     // Contents: the outline, read once the document is open, and the section being read while it shows.
     var outline by remember { mutableStateOf(Outline.EMPTY) }
@@ -188,9 +201,9 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
     val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
 
     // Display settings go to the canvas whenever they change.
-    LaunchedEffect(settings.spreads, settings.horizontal, settings.rightToLeft, epaper) {
+    LaunchedEffect(spreads, settings.horizontal, rightToLeft, epaper) {
         // Across scrolling is for the continuous screen; e-paper reads by pages.
-        canvas.setLayout(settings.horizontal && !epaper, settings.spreads, settings.rightToLeft)
+        canvas.setLayout(settings.horizontal && !epaper, spreads, rightToLeft)
         page = canvas.currentPage
     }
     val dark = isSystemInDarkTheme() && !epaper
@@ -212,12 +225,36 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
         view?.panel = if (epaper) Epaper.panel else null
         page = canvas.currentPage
     }
-    LaunchedEffect(uri) {
+    LaunchedEffect(uri, generation) {
+        val reopening = generation > 0
+        val keep = if (reopening) canvas.readingPoint() else null
         // Opening reads the file: off the main thread.
-        status = withContext(Dispatchers.IO) { openDescriptor(context, uri)?.use { pfd -> canvas.open(pfd.fd) } ?: -1 }
+        status = withContext(Dispatchers.IO) {
+            openDescriptor(context, uri)?.use { pfd ->
+                stamp = fileStamp(pfd)
+                canvas.open(pfd.fd)
+            } ?: -1
+        }
         pageCount = canvas.pageCount
         page = canvas.currentPage
         if (status == NativeCanvas.STATUS_OK) {
+            canvas.documentPrefs()?.let { p ->
+                docTitle = p.title
+                // The layout the file asks for applies when it is first opened, not over the reader's choice later.
+                if (!reopening) {
+                    if (p.rightToLeft) fileRightToLeft = true
+                    // Two pages side by side only where they fit.
+                    if (p.spreads != null && context.resources.configuration.screenWidthDp >= 600) fileSpreads = p.spreads
+                }
+            }
+        }
+        if (status == NativeCanvas.STATUS_OK && keep != null) {
+            canvas.goTo(keep.first, keep.second)
+            page = canvas.currentPage
+            fingerprint = canvas.fingerprint() ?: ""
+            outline = withContext(Dispatchers.IO) { canvas.outline() }
+            updated = true
+        } else if (status == NativeCanvas.STATUS_OK) {
             // Back where reading stopped, found by the document's bytes (a moved or renamed copy resumes too).
             fingerprint = canvas.fingerprint() ?: ""
             val entry = recents.opened(uri, title.removeSuffix(".pdf").removeSuffix(".PDF"), pageCount, fingerprint, thumbnails)
@@ -238,6 +275,24 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
     DisposableEffect(outline) {
         val held = outline  // this one, not whatever the state holds when the effect ends
         onDispose { held.close() }
+    }
+    // Back in the app: if the file changed meanwhile, show the new version where reading was.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START && status == NativeCanvas.STATUS_OK) {
+                val now = openDescriptor(context, uri)?.use { fileStamp(it) }
+                if (now != null && stamp != null && now != stamp) generation++
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(updated) {
+        if (updated) {
+            delay(2500)
+            updated = false
+        }
     }
     DisposableEffect(Unit) {
         canvas.onPage = { page = it; saveReading() }
@@ -386,6 +441,16 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
                 },
                 onLayers = if (hasLayers) ({ layers = true }) else null,
                 settings = settings,
+                spreads = spreads,
+                rightToLeft = rightToLeft,
+                onSpreads = {
+                    fileSpreads = null
+                    settings.spreads = it
+                },
+                onRightToLeft = {
+                    fileRightToLeft = null
+                    settings.rightToLeft = it
+                },
             )
         }
         if (search.open) {
@@ -421,6 +486,15 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: Recents, thumbna
                     null, NativeCanvas.STATUS_OK -> {}
                     NativeCanvas.STATUS_PASSWORD -> Message(stringResource(R.string.open_password))
                     else -> Message(stringResource(R.string.open_failed))
+                }
+                if (updated) {
+                    Text(
+                        stringResource(R.string.document_updated),
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp)
+                            .background(MaterialTheme.colorScheme.inverseSurface, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                    )
                 }
                 if (epaper && settings.showPageNumber && pageCount > 0 && !menu) {
                     EpaperPageNumber(page, pageCount, Modifier.align(Alignment.BottomEnd))
@@ -480,6 +554,10 @@ private fun ViewerTopBar(
     onComments: () -> Unit,
     onLayers: (() -> Unit)?,
     settings: ReaderSettings,
+    spreads: Int,
+    rightToLeft: Boolean,
+    onSpreads: (Int) -> Unit,
+    onRightToLeft: (Boolean) -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().height(56.dp),
@@ -497,13 +575,20 @@ private fun ViewerTopBar(
         if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
         TextButton(onClick = onSearch) { Text(stringResource(R.string.search), fontSize = 16.sp) }
         TextButton(onClick = onComments) { Text(stringResource(R.string.comments), fontSize = 16.sp) }
-        ViewMenu(settings, onLayers)
+        ViewMenu(settings, spreads, rightToLeft, onSpreads, onRightToLeft, onLayers)
     }
 }
 
 /** How pages are laid out: one or two pages, down or across, and the reading direction. */
 @Composable
-private fun ViewMenu(settings: ReaderSettings, onLayers: (() -> Unit)?) {
+private fun ViewMenu(
+    settings: ReaderSettings,
+    spreads: Int,
+    rightToLeft: Boolean,
+    onSpreads: (Int) -> Unit,
+    onRightToLeft: (Boolean) -> Unit,
+    onLayers: (() -> Unit)?,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         TextButton(onClick = { open = true }) { Text(stringResource(R.string.view), fontSize = 16.sp) }
@@ -516,16 +601,14 @@ private fun ViewMenu(settings: ReaderSettings, onLayers: (() -> Unit)?) {
                     open = false
                 },
             )
-            item(R.string.one_page, settings.spreads == ReaderSettings.SPREADS_NONE) { settings.spreads = ReaderSettings.SPREADS_NONE }
-            item(R.string.two_pages, settings.spreads == ReaderSettings.SPREADS_PAIRS) { settings.spreads = ReaderSettings.SPREADS_PAIRS }
-            item(R.string.two_pages_cover, settings.spreads == ReaderSettings.SPREADS_COVER) {
-                settings.spreads = ReaderSettings.SPREADS_COVER
-            }
+            item(R.string.one_page, spreads == ReaderSettings.SPREADS_NONE) { onSpreads(ReaderSettings.SPREADS_NONE) }
+            item(R.string.two_pages, spreads == ReaderSettings.SPREADS_PAIRS) { onSpreads(ReaderSettings.SPREADS_PAIRS) }
+            item(R.string.two_pages_cover, spreads == ReaderSettings.SPREADS_COVER) { onSpreads(ReaderSettings.SPREADS_COVER) }
             HorizontalDivider()
             item(R.string.scroll_down, !settings.horizontal) { settings.horizontal = false }
             item(R.string.scroll_across, settings.horizontal) { settings.horizontal = true }
             HorizontalDivider()
-            item(R.string.right_to_left, settings.rightToLeft) { settings.rightToLeft = !settings.rightToLeft }
+            item(R.string.right_to_left, rightToLeft) { onRightToLeft(!rightToLeft) }
             HorizontalDivider()
             item(R.string.pages_normal, settings.pageLook == ReaderSettings.LOOK_NORMAL) { settings.pageLook = ReaderSettings.LOOK_NORMAL }
             item(R.string.pages_sepia, settings.pageLook == ReaderSettings.LOOK_SEPIA) { settings.pageLook = ReaderSettings.LOOK_SEPIA }
@@ -595,6 +678,15 @@ private fun displayName(context: android.content.Context, uri: Uri): String {
     }
     return uri.lastPathSegment?.substringAfterLast('/') ?: ""
 }
+
+/** Size and modification time of an open file (null when the provider gives a stream without them). */
+internal fun fileStamp(pfd: ParcelFileDescriptor): Pair<Long, Long>? =
+    try {
+        val st = android.system.Os.fstat(pfd.fileDescriptor)
+        if (st.st_size > 0) Pair(st.st_size, st.st_mtime) else null
+    } catch (_: Exception) {
+        null
+    }
 
 internal fun openDescriptor(context: android.content.Context, uri: Uri): ParcelFileDescriptor? =
     try {

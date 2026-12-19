@@ -1669,6 +1669,55 @@ void copyUtf8(const char* src, char* dst, size_t cap) {
 
 }  // namespace
 
+void lpr_document_prefs_init(lpr_document_prefs* p) {
+    if (!p) return;
+    std::memset(p, 0, sizeof *p);
+    p->size = sizeof *p;
+    p->spreads = -1;
+}
+
+int lpr_canvas_document_prefs(lpr_canvas* c, lpr_document_prefs* out) {
+    if (!out || out->size < sizeof(lpr_document_prefs)) return 0;
+    lpr_document_prefs_init(out);
+    if (!c) return 0;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->doc) return 0;
+    lp_viewer_prefs v;
+    lp_viewer_prefs_init(&v);
+    if (lp_document_viewer_prefs(c->doc, &v) == LP_OK) {
+        out->right_to_left = v.right_to_left != 0;
+        out->show_title = v.display_title != 0;
+        switch (v.page_layout) {
+            case LP_PAGE_LAYOUT_SINGLE_PAGE:
+            case LP_PAGE_LAYOUT_ONE_COLUMN: out->spreads = 0; break;
+            case LP_PAGE_LAYOUT_TWO_COLUMN_LEFT:
+            case LP_PAGE_LAYOUT_TWO_PAGE_LEFT: out->spreads = 1; break;
+            case LP_PAGE_LAYOUT_TWO_COLUMN_RIGHT:
+            case LP_PAGE_LAYOUT_TWO_PAGE_RIGHT: out->spreads = 2; break;
+            default: break;
+        }
+    }
+    const size_t n = lp_document_metadata(c->doc, "Title", nullptr, 0);
+    if (n > 0) {
+        std::string title(n + 1, '\0');
+        lp_document_metadata(c->doc, "Title", title.data(), title.size());
+        copyUtf8(title.c_str(), out->title, sizeof out->title);
+    }
+    return 1;
+}
+
+lpr_file_state lpr_canvas_file_state(lpr_canvas* c) {
+    if (!c) return LPR_FILE_UNKNOWN;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->doc) return LPR_FILE_UNKNOWN;
+    switch (lp_document_file_state(c->doc)) {
+        case LP_FILE_UNCHANGED: return LPR_FILE_UNCHANGED;
+        case LP_FILE_CHANGED: return LPR_FILE_CHANGED;
+        case LP_FILE_MISSING: return LPR_FILE_MISSING;
+        default: return LPR_FILE_UNKNOWN;
+    }
+}
+
 int lpr_canvas_layer_rows(lpr_canvas* c) {
     if (!c) return 0;
     std::lock_guard<std::mutex> lock(c->docMutex);

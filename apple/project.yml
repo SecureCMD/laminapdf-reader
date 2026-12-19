@@ -25,6 +25,9 @@ targets:
     platform: iOS
     sources:
       - path: Reader
+      - path: ../build/apple/fonts
+        type: folder
+        buildPhase: resources
     dependencies:
       - framework: ../build/apple/LaminaReaderKit.xcframework
         embed: false

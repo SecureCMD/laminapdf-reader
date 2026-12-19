@@ -8,7 +8,6 @@
 #include <laminapdf_reader/reader.h>
 
 #include <cctype>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -18,7 +17,10 @@
 #include "check.h"
 #include "pdf_fixture.h"
 
+using lpr::test::FixtureExtras;
+using lpr::test::FixturePage;
 using lpr::test::makePdf;
+using lpr::test::makePdfPages;
 
 namespace {
 
@@ -113,6 +115,65 @@ TEST_CASE("summary of a file on disk") {
     lpr_document_summary_init(&s);
     CHECK_EQ(lpr_summarize_file(c.core, path.string().c_str(), nullptr, &s), LPR_OK);
     CHECK_EQ(s.page_count, 5);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("a picture the file stores for its first page is used when it is large enough") {
+    Core c;
+    const auto path = std::filesystem::temp_directory_path() / "lpr_test_thumb_stored.pdf";
+    // The page is white; the stored picture (120 x 155) is black, so the result tells which one was used.
+    FixtureExtras extras;
+    extras.page = "/Thumb {X0}";
+    extras.objects.push_back("<< /Width 120 /Height 155 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length " +
+                             std::to_string(120 * 155) + " >>\nstream\n" + std::string(120 * 155, '\0') +
+                             "\nendstream");
+    const std::string bytes = makePdfPages({FixturePage{}}, 612, 792, extras);
+    {
+        std::ofstream f(path, std::ios::binary);
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    lpr_thumbnail* t = nullptr;
+    CHECK_EQ(lpr_thumbnail_file(c.core, path.string().c_str(), nullptr, 150, &t), LPR_OK);
+    CHECK_EQ(lpr_thumbnail_height(t), 194);  // the stored picture's shape: 150 * 155 / 120
+    const auto* px = static_cast<const unsigned char*>(lpr_thumbnail_pixels(t));
+    CHECK(px[(97 * 150 + 75) * 4] < 15);  // black: the stored picture
+    lpr_thumbnail_close(t);
+    t = nullptr;
+    CHECK_EQ(lpr_thumbnail_file(c.core, path.string().c_str(), nullptr, 400, &t), LPR_OK);  // too small for this
+    px = static_cast<const unsigned char*>(lpr_thumbnail_pixels(t));
+    CHECK(px[(200 * 400 + 200) * 4] > 240);  // white: the page drawn
+    lpr_thumbnail_close(t);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("text in a font the file does not carry is drawn with the substitute fonts") {
+    const auto path = std::filesystem::temp_directory_path() / "lpr_test_substitute.pdf";
+    // Big black letters in Helvetica, which the file names but does not embed.
+    const std::string bytes = makePdfPages({FixturePage{"0 g BT /F1 300 Tf 40 300 Td (WW) Tj ET", {}}});
+    {
+        std::ofstream f(path, std::ios::binary);
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    auto inked = [&](const char* fontDir) {
+        lpr_core_options o;
+        lpr_core_options_init(&o);
+        o.font_dir = fontDir;
+        lpr_core* core = nullptr;
+        if (lpr_core_create_with(&o, &core) != LPR_OK) return -1;
+        struct Done {
+            lpr_core* c;
+            ~Done() { lpr_core_destroy(c); }
+        } done{core};
+        lpr_thumbnail* t = nullptr;
+        if (lpr_thumbnail_file(core, path.string().c_str(), nullptr, 200, &t) != LPR_OK) return -1;
+        const auto* px = static_cast<const unsigned char*>(lpr_thumbnail_pixels(t));
+        int dark = 0;
+        for (int i = 0, n = lpr_thumbnail_width(t) * lpr_thumbnail_height(t); i < n; ++i) dark += px[i * 4] < 100;
+        lpr_thumbnail_close(t);
+        return dark;
+    };
+    CHECK(inked(LPR_TEST_FONT_DIR) > 1000);
+    CHECK_EQ(inked(nullptr), 0);  // what the apps showed before they shipped the fonts
     std::filesystem::remove(path);
 }
 
