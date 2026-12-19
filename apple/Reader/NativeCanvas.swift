@@ -31,11 +31,18 @@ final class NativeCanvas: @unchecked Sendable {
         set { callbacks.link = newValue }
     }
 
+    /// The text selection appeared, changed or went (main thread): read it with `selection()`.
+    var onSelection: () -> Void {
+        get { callbacks.selection }
+        set { callbacks.selection = newValue }
+    }
+
     /// Lives as long as the canvas; the C callbacks reach it through an unretained pointer.
     private final class Callbacks {
         var wake: () -> Void = {}
         var page: (Int) -> Void = { _ in }
         var link: () -> Void = {}
+        var selection: () -> Void = {}
     }
 
     init?(density: Float, cacheBytes: Int64) {
@@ -54,6 +61,7 @@ final class NativeCanvas: @unchecked Sendable {
             let callbacks = Unmanaged<Callbacks>.fromOpaque(user!).takeUnretainedValue()
             if event == LPR_EVENT_PAGE { callbacks.page(Int(value)) }
             if event == LPR_EVENT_LINK { callbacks.link() }
+            if event == LPR_EVENT_SELECTION { callbacks.selection() }
         }
         options.event_user = user
         var canvas: OpaquePointer?
@@ -86,6 +94,38 @@ final class NativeCanvas: @unchecked Sendable {
         guard need > 0 else { return nil }
         var buf = [CChar](repeating: 0, count: need + 1)
         _ = lpr_canvas_take_link(handle, &buf, buf.count)
+        return String(cString: buf)
+    }
+
+    // MARK: selection
+
+    /// The view's size in pixels, as last laid out (main thread).
+    var viewSize: (Int, Int) = (0, 0)
+
+    struct Selection {
+        var active = false, dragging = false
+        var page = -1
+        var bounds = CGRect.zero  // pixels of the view
+    }
+
+    /// A long press at a point of the view (pixels): selects the word there; the finger still down extends it.
+    @discardableResult func select(atX x: Float, y: Float) -> Bool { lpr_canvas_select_at(handle, x, y) != 0 }
+    func clearSelection() { lpr_canvas_select_clear(handle) }
+
+    func selection() -> Selection {
+        var s = lpr_selection()
+        lpr_selection_init(&s)
+        lpr_canvas_selection(handle, &s)
+        return Selection(active: s.active != 0, dragging: s.dragging != 0, page: Int(s.page),
+                         bounds: CGRect(x: CGFloat(s.x0), y: CGFloat(s.y0), width: CGFloat(s.x1 - s.x0),
+                                        height: CGFloat(s.y1 - s.y0)))
+    }
+
+    func selectedText() -> String? {
+        let need = lpr_canvas_selection_text(handle, nil, 0)
+        guard need > 0 else { return nil }
+        var buf = [CChar](repeating: 0, count: need + 1)
+        _ = lpr_canvas_selection_text(handle, &buf, buf.count)
         return String(cString: buf)
     }
 

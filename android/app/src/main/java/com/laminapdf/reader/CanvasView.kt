@@ -7,6 +7,17 @@
 
 package com.laminapdf.reader
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Rect
+import android.graphics.RectF
+import android.view.ActionMode
+import android.view.HapticFeedbackConstants
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.view.ViewConfiguration
+import kotlin.math.abs
 import android.annotation.SuppressLint
 import android.content.Context
 import android.opengl.EGL14
@@ -48,6 +59,127 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
     init {
         holder.addCallback(this)
         canvas.onFrameRequested = { renderer.requestFrame() }
+        canvas.onSelection = { selectionChanged() }
+    }
+
+    // ---- text selection: a finger held still selects the word under it; actions in the floating toolbar
+
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var pressX = 0f
+    private var pressY = 0f
+    private val longPress = Runnable {
+        if (canvas.selectAt(pressX, pressY)) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
+    private var actions: ActionMode? = null
+    private var closingActions = false
+
+    private fun watchLongPress(event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                // The page may move: the toolbar waits until it has stopped.
+                actions?.hide(HIDE_WHILE_MOVING)
+                pressX = event.x
+                pressY = event.y
+                postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            MotionEvent.ACTION_MOVE ->
+                if (abs(event.x - pressX) > slop || abs(event.y - pressY) > slop) removeCallbacks(longPress)
+            else -> {
+                removeCallbacks(longPress)  // a second finger, a lift or a cancel
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    followSelection()
+                }
+            }
+        }
+    }
+
+    private var lastBounds = RectF()
+
+    /** Shows the toolbar again over the selection once it has stopped moving (a fling, a layout change). */
+    private fun followSelection() {
+        removeCallbacks(follow)
+        lastBounds = RectF(Float.NaN, 0f, 0f, 0f)
+        postDelayed(follow, FOLLOW_STEP_MS)
+    }
+
+    private val follow = object : Runnable {
+        override fun run() {
+            val mode = actions ?: return
+            val b = canvas.selection().bounds
+            if (b != lastBounds) {
+                lastBounds = b
+                postDelayed(this, FOLLOW_STEP_MS)
+                return
+            }
+            // Off screen it stays hidden, until a touch brings the selection back.
+            if (!RectF.intersects(b, RectF(0f, 0f, width.toFloat(), height.toFloat()))) return
+            mode.invalidateContentRect()
+            mode.hide(0)
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (actions != null) {
+            actions?.hide(HIDE_WHILE_MOVING)
+            followSelection()
+        }
+    }
+
+    private fun selectionChanged() {
+        val s = canvas.selection()
+        if (!s.active || s.dragging) {
+            closeActions()
+            return
+        }
+        if (!RectF.intersects(s.bounds, RectF(0f, 0f, width.toFloat(), height.toFloat()))) {
+            actions?.hide(HIDE_WHILE_MOVING)
+            return
+        }
+        actions?.let {
+            it.invalidateContentRect()
+            it.hide(0)
+        } ?: run { actions = startActionMode(actionCallback, ActionMode.TYPE_FLOATING) }
+    }
+
+    private fun closeActions() {
+        closingActions = true
+        actions?.finish()
+        actions = null
+        closingActions = false
+    }
+
+    private val actionCallback = object : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            menu.add(Menu.NONE, android.R.id.copy, Menu.NONE, android.R.string.copy)
+            return true
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            if (item.itemId != android.R.id.copy) return false
+            canvas.selectedText()?.let {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                clipboard.setPrimaryClip(ClipData.newPlainText(null, it))
+            }
+            mode.finish()
+            return true
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) {
+            actions = null
+            // Dismissed by the user (back, or the toolbar's own close): the selection goes with it.
+            if (!closingActions) canvas.clearSelection()
+        }
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+            val b = canvas.selection().bounds
+            outRect.set(
+                b.left.toInt().coerceIn(0, width), b.top.toInt().coerceIn(0, height),
+                b.right.toInt().coerceIn(0, width), b.bottom.toInt().coerceIn(0, height),
+            )
+        }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) = renderer.attach(holder.surface)
@@ -77,6 +209,7 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        watchLongPress(event)
         val action = event.actionMasked
         val cancelled = action == MotionEvent.ACTION_CANCEL
         val lifted = when (action) {
@@ -112,6 +245,8 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
 
     private companion object {
         const val MAX_POINTERS = 10
+        const val HIDE_WHILE_MOVING = 60_000L
+        const val FOLLOW_STEP_MS = 120L
     }
 }
 

@@ -7,6 +7,8 @@
 
 package com.laminapdf.reader
 
+import android.graphics.RectF
+
 /**
  * The shared canvas (C++). Created and destroyed on the main thread; frames come from the render thread of
  * [CanvasView]. Events arrive on the main thread, inside the calls that cause them.
@@ -28,6 +30,9 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
 
     /** A link to a web address or e-mail was tapped: take it with [takeLink]. */
     var onLink: (() -> Unit)? = null
+
+    /** The text selection appeared, changed or went (UI thread): read it with [selection]. */
+    var onSelection: (() -> Unit)? = null
 
     fun open(fd: Int): Int = nativeOpenFd(handle, fd)
     val pageCount: Int get() = nativePageCount(handle)
@@ -59,6 +64,21 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     /** The address of the last tapped link, once. */
     fun takeLink(): String? = synchronized(life) {
         if (handle == 0L) null else nativeTakeLink(handle)?.let { String(it, Charsets.UTF_8) }
+    }
+
+    /** A long press at a point of the view (pixels): selects the word there; the finger still down extends it. */
+    fun selectAt(x: Float, y: Float): Boolean = synchronized(life) { handle != 0L && nativeSelectAt(handle, x, y) }
+
+    fun clearSelection() = synchronized(life) { if (handle != 0L) nativeSelectClear(handle) }
+
+    fun selection(): Selection = synchronized(life) {
+        val v = FloatArray(7)
+        if (handle != 0L) nativeSelection(handle, v)
+        Selection(v[0] != 0f, v[1].toInt(), v[2] != 0f, RectF(v[3], v[4], v[5], v[6]))
+    }
+
+    fun selectedText(): String? = synchronized(life) {
+        if (handle == 0L) null else nativeSelectionText(handle)?.let { String(it, Charsets.UTF_8) }
     }
 
     /** Searches the document from the page being read; the matches come while it runs ([searchState]). */
@@ -173,6 +193,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
             EVENT_MENU -> onMenu?.invoke()
             EVENT_PAGE -> onPage?.invoke(value)
             EVENT_LINK -> onLink?.invoke()
+            EVENT_SELECTION -> onSelection?.invoke()
         }
     }
 
@@ -202,6 +223,10 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private external fun nativeGoTo(handle: Long, page: Int, y: Float)
     private external fun nativeOutline(handle: Long): Long
     private external fun nativeTakeLink(handle: Long): ByteArray?
+    private external fun nativeSelectAt(handle: Long, x: Float, y: Float): Boolean
+    private external fun nativeSelectClear(handle: Long)
+    private external fun nativeSelection(handle: Long, out: FloatArray)
+    private external fun nativeSelectionText(handle: Long): ByteArray?
     private external fun nativeSearch(handle: Long, query: ByteArray, matchCase: Boolean, wholeWords: Boolean, accents: Boolean)
     private external fun nativeSearchClear(handle: Long)
     private external fun nativeSearchState(handle: Long, out: IntArray)
@@ -227,6 +252,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         private const val EVENT_MENU = 1
         private const val EVENT_PAGE = 2
         private const val EVENT_LINK = 3
+        private const val EVENT_SELECTION = 4
 
         @JvmStatic private external fun nativeOutlineClose(outline: Long)
         @JvmStatic private external fun nativeOutlineStrings(outline: Long, labels: Boolean): Array<ByteArray>
@@ -276,3 +302,6 @@ class Outline internal constructor(handle: Long, val items: List<OutlineItem>) :
 data class SearchState(val active: Boolean, val done: Boolean, val count: Int, val pagesSearched: Int, val current: Int)
 
 data class SearchMatch(val index: Int, val page: Int, val before: String, val match: String, val after: String)
+
+/** The text selection; [bounds] in pixels of the view (may lie off screen). */
+data class Selection(val active: Boolean, val page: Int, val dragging: Boolean, val bounds: RectF)
