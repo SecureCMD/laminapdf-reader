@@ -81,6 +81,8 @@ final class OpenDocument: ObservableObject, Identifiable {
     private let scoped: Bool
     @Published var page: Int = 0
     @Published var outline: Outline?
+    /// A tapped web link waiting for the reader's answer.
+    @Published var link: URL?
 
     init(canvas: NativeCanvas, url: URL, scoped: Bool) {
         self.canvas = canvas
@@ -89,6 +91,10 @@ final class OpenDocument: ObservableObject, Identifiable {
         name = url.deletingPathExtension().lastPathComponent
         pageCount = canvas.pageCount
         canvas.onPage = { [weak self] p in self?.page = p }
+        canvas.onLink = { [weak self] in
+            guard let self, let s = self.canvas.takeLink(), let url = URL(string: s) else { return }
+            self.link = url
+        }
     }
 
     deinit {

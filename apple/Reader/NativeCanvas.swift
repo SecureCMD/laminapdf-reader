@@ -25,10 +25,17 @@ final class NativeCanvas: @unchecked Sendable {
         set { callbacks.page = newValue }
     }
 
+    /// A link to a web address or e-mail was tapped (main thread): take it with `takeLink()`.
+    var onLink: () -> Void {
+        get { callbacks.link }
+        set { callbacks.link = newValue }
+    }
+
     /// Lives as long as the canvas; the C callbacks reach it through an unretained pointer.
     private final class Callbacks {
         var wake: () -> Void = {}
         var page: (Int) -> Void = { _ in }
+        var link: () -> Void = {}
     }
 
     init?(density: Float, cacheBytes: Int64) {
@@ -44,7 +51,9 @@ final class NativeCanvas: @unchecked Sendable {
         options.wake = { user in Unmanaged<Callbacks>.fromOpaque(user!).takeUnretainedValue().wake() }
         options.wake_user = user
         options.event = { user, event, value in
-            if event == LPR_EVENT_PAGE { Unmanaged<Callbacks>.fromOpaque(user!).takeUnretainedValue().page(Int(value)) }
+            let callbacks = Unmanaged<Callbacks>.fromOpaque(user!).takeUnretainedValue()
+            if event == LPR_EVENT_PAGE { callbacks.page(Int(value)) }
+            if event == LPR_EVENT_LINK { callbacks.link() }
         }
         options.event_user = user
         var canvas: OpaquePointer?
@@ -71,6 +80,61 @@ final class NativeCanvas: @unchecked Sendable {
     func zoom(by factor: Float) { lpr_canvas_zoom_by(handle, factor) }
     /// Pixels of the view.
     func zoom(by factor: Float, atX x: Float, y: Float) { lpr_canvas_zoom_at(handle, factor, x, y) }
+    /// The address of the last tapped link, once.
+    func takeLink() -> String? {
+        let need = lpr_canvas_take_link(handle, nil, 0)
+        guard need > 0 else { return nil }
+        var buf = [CChar](repeating: 0, count: need + 1)
+        _ = lpr_canvas_take_link(handle, &buf, buf.count)
+        return String(cString: buf)
+    }
+
+    // MARK: search
+
+    struct SearchState: Equatable {
+        var active = false, done = false
+        var count = 0, pagesSearched = 0, current = -1
+    }
+
+    struct SearchMatch: Identifiable, Hashable {
+        let id: Int
+        let page: Int
+        let before: String, match: String, after: String
+    }
+
+    func search(_ query: String, matchCase: Bool, wholeWords: Bool, ignoreAccents: Bool) {
+        var o = lpr_search_options()
+        lpr_search_options_init(&o)
+        o.match_case = matchCase ? 1 : 0
+        o.whole_word = wholeWords ? 1 : 0
+        o.match_diacritics = ignoreAccents ? 0 : 1
+        _ = lpr_canvas_search(handle, query, &o)
+    }
+
+    func clearSearch() { lpr_canvas_search_clear(handle) }
+
+    func searchState() -> SearchState {
+        var s = lpr_search_state()
+        lpr_search_state_init(&s)
+        lpr_canvas_search_state(handle, &s)
+        return SearchState(active: s.active != 0, done: s.done != 0, count: Int(s.count),
+                           pagesSearched: Int(s.pages_searched), current: Int(s.current))
+    }
+
+    func searchMatch(_ index: Int) -> SearchMatch? {
+        var m = lpr_search_match()
+        lpr_search_match_init(&m)
+        guard lpr_canvas_search_get(handle, Int32(index), &m) == LPR_OK else { return nil }
+        let bytes = withUnsafeBytes(of: &m.snippet) { Array($0.prefix { $0 != 0 }) }
+        let a = Int(m.match_offset), b = Int(m.match_offset + m.match_length)
+        func text(_ r: Range<Int>) -> String { String(decoding: bytes[r], as: UTF8.self) }
+        return SearchMatch(id: index, page: Int(m.page), before: text(0..<a), match: text(a..<b),
+                           after: text(b..<bytes.count))
+    }
+
+    func showMatch(_ index: Int) { lpr_canvas_search_show(handle, Int32(index)) }
+    @discardableResult func stepMatch(_ direction: Int) -> Int { Int(lpr_canvas_search_step(handle, Int32(direction))) }
+
     /// Pixels, positive towards the right and the bottom of the document.
     func scroll(dx: Float, dy: Float) { lpr_canvas_scroll(handle, dx, dy) }
 
