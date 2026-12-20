@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -84,6 +85,9 @@ struct GpuTile {
     int64_t bytes = 0;
     int page = -1;
     Rect area;
+    // What the view's place for the tile is off by: a tile drawn while its page moved comes with the place it had
+    // when it was begun, and the view moves it on from there.
+    double dx = 0, dy = 0;
 };
 
 // What a presented frame showed, to tell whether the screen is out of date.
@@ -174,6 +178,10 @@ struct lpr_canvas {
     // Tiles drawn before the way pages are drawn changed (a layer): shown under the new ones until those
     // cover the screen, so that the page does not go blank.
     std::vector<GpuTile> stale;
+    // Where the pages were when the view was last told (the places of the tiles above): a new layout moves the
+    // tiles with their pages.
+    std::vector<Rect> placedPages;
+    std::deque<std::vector<Rect>> pastPlaces;  // the places before, newest first (a few layouts)
     int64_t gpuBytes = 0;
     uint64_t frame = 0;
     // Memory pressure: the screen's pages (render thread writes, trim reads).
@@ -292,6 +300,8 @@ void createView(lpr_canvas* c) {
     o.user = c->options.wake_user;
     if (lp_view_create(c->doc, &o, &c->view) != LP_OK) c->view = nullptr;
     c->viewLayoutDirty = c->viewRenderDirty = true;
+    c->placedPages.clear();
+    c->pastPlaces.clear();
 }
 
 lpr_status adopt(lpr_canvas* c, lp_document* doc) {
@@ -378,6 +388,26 @@ size_t uploadTiles(lpr_canvas* c, double budgetMs, bool* more = nullptr) {
             c->gpuBytes -= it->second.bytes;
         }
         it->second = {tex, int64_t(t.pixel_width) * t.pixel_height * 4, t.page, Rect{t.x, t.y, t.width, t.height}};
+        // A tile lies inside its page. One outside was begun before the page moved (same size, or the view would
+        // have dropped it): where it lies in a place the page had says where it belongs now.
+        GpuTile& g = it->second;
+        auto inside = [](const Rect& r, const Rect& p) {
+            constexpr double e = 0.5;
+            return r.x >= p.x - e && r.y >= p.y - e && r.right() <= p.right() + e && r.bottom() <= p.bottom() + e;
+        };
+        if (g.page >= 0 && g.page < c->layout.count() && !inside(g.area, c->layout.page(g.page))) {
+            const Rect& now = c->layout.page(g.page);
+            for (const auto& past : c->pastPlaces) {
+                if (size_t(g.page) >= past.size()) continue;
+                const Rect& was = past[size_t(g.page)];
+                if (std::abs(was.w - now.w) > 0.5 || std::abs(was.h - now.h) > 0.5 || !inside(g.area, was)) continue;
+                g.dx = now.x - was.x;
+                g.dy = now.y - was.y;
+                g.area.x += g.dx;
+                g.area.y += g.dy;
+                break;
+            }
+        }
         c->gpuBytes += it->second.bytes;
     }
     c->uploadMsLast = float(msSince(start));
@@ -1179,6 +1209,26 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         }
         lp_view_set_layout(c->view, rects.data(), c->layout.count());
         c->viewLayoutDirty = false;
+        // Tiles the compositor keeps by their place (kept through a change of look or an edit, and those still to
+        // be kept so) move with their pages.
+        auto replace = [&](GpuTile& t) {
+            if (t.page < 0 || t.page >= c->layout.count() || size_t(t.page) >= c->placedPages.size()) return;
+            const Rect& was = c->placedPages[size_t(t.page)];
+            const Rect& now = c->layout.page(t.page);
+            if (was.w <= 0 || was.h <= 0) return;
+            const double sx = now.w / was.w, sy = now.h / was.h;
+            t.area =
+                Rect{now.x + (t.area.x - was.x) * sx, now.y + (t.area.y - was.y) * sy, t.area.w * sx, t.area.h * sy};
+        };
+        for (GpuTile& t : c->stale) replace(t);
+        for (GpuTile& t : c->edited) replace(t);
+        for (auto& [id, t] : c->gpu) replace(t);
+        if (!c->placedPages.empty()) {
+            c->pastPlaces.push_front(c->placedPages);
+            if (c->pastPlaces.size() > 4) c->pastPlaces.pop_back();
+        }
+        c->placedPages.resize(size_t(c->layout.count()));
+        for (int i = 0; i < c->layout.count(); ++i) c->placedPages[size_t(i)] = c->layout.page(i);
     }
     if (c->view && c->viewRenderDirty) {
         lp_render_params rp;
@@ -1426,7 +1476,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         for (const lp_view_draw& d : list) {
             auto it = c->gpu.find(d.id);
             if (it == c->gpu.end() || !shown(it->second)) continue;
-            toScreen(Rect{d.x, d.y, d.width, d.height}, &x, &y, &w, &h);
+            toScreen(Rect{d.x + it->second.dx, d.y + it->second.dy, d.width, d.height}, &x, &y, &w, &h);
             c->backend->drawTexture(it->second.texture, x, y, w, h);
         }
         // Edited pages as they were, over their new tiles until those are complete; then the strokes the pages

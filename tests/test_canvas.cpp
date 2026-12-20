@@ -72,6 +72,7 @@ struct Recorder : Backend {
         clear = argb;
         ++frames;
         fills = draws = triangles = 0;
+        drawn.clear();
     }
     int triangles = 0;  // drawTriangles calls this frame
     uint32_t lastInk = 0;
@@ -93,9 +94,15 @@ struct Recorder : Backend {
         ++blends;
         lastBlend = argb;
     }
-    void drawTexture(uint32_t t, int, int, int, int) override {
+    struct Drawn {
+        uint32_t texture;
+        int x, y, w, h;
+    };
+    std::vector<Drawn> drawn;  // this frame's textures, in order
+    void drawTexture(uint32_t t, int x, int y, int w, int h) override {
         CHECK(textures.count(t) == 1);
         ++draws;
+        drawn.push_back({t, x, y, w, h});
     }
     void setTone(float g, float s) override {
         gamma = g;
@@ -1173,6 +1180,110 @@ TEST_CASE("a document reopened where it was left keeps that place when the layou
     lpr_canvas_set_layout(f.canvas, &l);
     CHECK_EQ(lpr_canvas_reading_point(f.canvas, &after), read);
     CHECK(std::abs(after - y) < 0.01f);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("tiles kept through a change of look or an edit are drawn on their own page after a layout change") {
+    // Six pages of six colours: a texture's centre tells its page.
+    const uint32_t colours[6] = {0xFF0000, 0x00C000, 0x0000FF, 0xE0E000, 0xE000E0, 0x00E0E0};
+    std::vector<lpr::test::FixturePage> pages;
+    for (uint32_t c : colours) {
+        char fill[96];
+        std::snprintf(fill, sizeof fill, "%.3f %.3f %.3f rg 0 0 612 792 re f", ((c >> 16) & 0xFF) / 255.0,
+                      ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0);
+        pages.push_back({fill, {}});
+    }
+    const std::string path = writeTemp("lpr_canvas_kept_tiles.pdf", lpr::test::makePdfPages(pages));
+    auto pageOf = [&](uint32_t px) {  // nearest of the six colours (a paper tint shifts them a little)
+        int best = -1;
+        double bestD = 1e9;
+        for (int i = 0; i < 6; ++i) {
+            double d = 0;
+            for (int sh : {0, 8, 16}) {
+                const double a = (px >> sh) & 0xFF, b = (colours[i] >> sh) & 0xFF;
+                d += (a - b) * (a - b);
+            }
+            if (d < bestD) bestD = d, best = i;
+        }
+        return best;
+    };
+    for (int round = 0; round < 24; ++round) {
+        Fixture f;
+        if (round == 2 || round == 3) {  // e-paper: final frames only
+            lpr_canvas_display d;
+            lpr_canvas_display_init(&d);
+            d.epaper = 1;
+            lpr_canvas_set_display(f.canvas, &d);
+        }
+        CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+        lpr_canvas_resize(f.canvas, 1000, 1400);
+        lpr_canvas_layout l;
+        lpr_canvas_layout_init(&l);
+        l.spreads = 1;
+        l.cover_alone = 0;  // [0 1] [2 3] [4 5]
+        lpr_canvas_set_layout(f.canvas, &l);
+        int64_t t = 1'000'000'000;
+        if (round >= 4) {
+            // The layout the file asks for comes while the first tiles are still being drawn.
+            lpr_canvas_draw(f.canvas, t);
+        } else {
+            f.settle(t);
+        }
+        if (round >= 3) {
+            // Only the layout changes.
+        } else if (round == 0 || round == 2) {
+            // A change of look keeps the tiles shown until the new ones are complete...
+            lpr_canvas_display d;
+            lpr_canvas_display_init(&d);
+            d.paper = 0xF4ECD8;
+            d.epaper = round == 2;
+            lpr_canvas_set_display(f.canvas, &d);
+        } else {
+            // ...and so does an edit, over its page.
+            lpr_canvas_set_tool(f.canvas, LPR_TOOL_PEN, nullptr);
+            stroke(f.canvas, 300, 300, 400, 320);
+        }
+        t += 16'666'667;
+        lpr_canvas_draw(f.canvas, t);
+        // ...when the layout changes: [0] [2 1] [4 3] [5].
+        l.cover_alone = 1;
+        l.right_to_left = 1;
+        lpr_canvas_set_layout(f.canvas, &l);
+        // Each frame until settled, then the final one: every texture drawn where its own page is in the final
+        // frame (no tile of one page over another).
+        std::vector<std::vector<Recorder::Drawn>> frames;
+        std::map<uint32_t, uint32_t> centre;
+        for (int i = 0; i < 200; ++i) {
+            if (i > 0 || round < 4) waitIdle(f.canvas);  // the first time, the view learns of it mid-render
+            t += 16'666'667;
+            const unsigned r = lpr_canvas_draw(f.canvas, t);
+            if (r & LPR_DRAW_PRESENT) {  // e-paper draws complete frames only
+                frames.push_back(f.rec->drawn);
+                for (const auto& d : f.rec->drawn) centre[d.texture] = f.rec->textures[d.texture].centre;
+            }
+            if (!(r & LPR_DRAW_AGAIN) && i > 3) break;
+        }
+        f.settle(t);
+        t += 16'666'667;
+        lpr_canvas_refresh(f.canvas, 0);
+        lpr_canvas_draw(f.canvas, t);
+        const auto final = f.rec->drawn;
+        CHECK(!final.empty());
+        auto finalPageAt = [&](int x, int y) {
+            for (const auto& d : final)
+                if (x >= d.x && x < d.x + d.w && y >= d.y && y < d.y + d.h)
+                    return pageOf(f.rec->textures[d.texture].centre);
+            return -1;
+        };
+        int wrong = 0;
+        for (const auto& frame : frames) {
+            for (const auto& d : frame) {
+                const int at = finalPageAt(d.x + d.w / 2, d.y + d.h / 2);
+                if (at >= 0 && at != pageOf(centre[d.texture])) ++wrong;
+            }
+        }
+        CHECK_EQ(wrong, 0);
+    }
     std::filesystem::remove(path);
 }
 
