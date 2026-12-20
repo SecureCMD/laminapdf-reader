@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -22,6 +23,10 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include "backend.h"
 #include "camera.h"
@@ -39,7 +44,9 @@ constexpr uint32_t kBackground = 0xFFE8E8EC;           // around the pages
 constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;     // e-paper: no grey band to flash
 constexpr uint32_t kPaper = 0xFFFFFFFF;                // a page whose tiles are not ready
 constexpr size_t kTrimEngineBytes = size_t(16) << 20;  // decoded images kept per document under pressure
-constexpr double kUploadBudgetMs = 2.5;                // at least one tile per frame is uploaded
+constexpr double kUploadBudgetBaseMs = 2.5;            // at least one tile per frame is uploaded
+constexpr double kUploadBudgetHeadroomMs = 8.0;        // frames well under the vsync budget: upload more
+constexpr double kUploadBudgetTightMs = 1.0;           // frames over budget: upload less
 constexpr double kWaitUploadBudgetMs = 40;             // e-paper at rest, page not final: nothing moves on screen
 constexpr int kStatsWindow = 120;
 constexpr int64_t kPreviewIntervalNs = 60'000'000;   // e-paper default: at most ~16 previews a second
@@ -47,6 +54,7 @@ constexpr int64_t kSettleTimeoutNs = 2'000'000'000;  // e-paper: show what is re
 constexpr float kDarknessGamma = 0.45f;              // gamma added per step of text darkness
 constexpr int64_t kFlashNs = 200'000'000;            // e-paper: how long the black frame of a flash stays
 constexpr uint32_t kFlash = 0xFF000000;
+constexpr uint32_t kHighlight = 0x591D5BD6;           // search match highlight: accent blue, ~35% opaque
 
 double seconds(int64_t ns) {
     return double(ns) / 1e9;
@@ -83,21 +91,37 @@ struct lpr_canvas {
     lpr_core* core = nullptr;
     lpr_canvas_options options{};
     lp_document* doc = nullptr;
-    std::vector<PageSpec> pages;
+    std::shared_ptr<const std::vector<PageSpec>> pages;  // shared with the scheduler: one copy
     Layout layout;
     std::unique_ptr<Scheduler> scheduler;
 
-    // Document, pages and layout change only when a document is opened, under docMutex; the compositor holds
-    // it for a whole frame. Lock order: docMutex, then inputMutex.
+    // Document, pages and layout change only when a document is opened or indexed, under docMutex; the
+    // compositor holds it for a whole frame. Lock order: docMutex, then inputMutex.
     mutable std::mutex docMutex;
     uint64_t docGeneration = 0, drawnGeneration = 0;
+    // Pages whose boxes have been read; the page tree of a document that opens before it is fully read
+    // (a million-page file) is completed on this thread.
+    std::atomic<int> pagesIndexed{0};
     std::atomic<int> loadPercent{0};  // progress of the page load in progress, 0..100
+    std::atomic<bool> indexing{false};
+    std::atomic<uint64_t> indexGen{0};
+    std::thread indexer;
+    lp_cancel* cancel = nullptr;
+    std::atomic<int> pageCountValue{0};  // read by lpr_canvas_page_count without docMutex
+    // Search worker (one per canvas) and the highlight quads (normalised to the displayed page).
+    std::mutex searchMutex;
+    std::thread searchThread;
+    lp_cancel* searchToken = nullptr;
+    std::mutex highlightMutex;
+    int highlightPage = -1;
+    std::vector<float> highlightQuads;
 
     // Camera, gestures and display settings: written on the UI thread, read on the compositor thread.
     std::mutex inputMutex;
     Camera camera;
     lpr_canvas_display display{};
     bool refreshWanted = false, fullWanted = false;
+    int lastDirection = 0;  // last page change: +1 forward, -1 backward
 
     // Compositor thread only.
     std::unique_ptr<Backend> backend;
@@ -120,6 +144,7 @@ struct lpr_canvas {
     // Presentation (e-paper decides when a frame reaches the screen).
     ViewKey presented;
     bool presentedAny = false, presentedFast = false, presentedComplete = false, timedOut = false;
+    int lastPresentedLevel = -1;  // level of the last complete frame (provisional layer while zooming)
     int64_t lastPresentNs = 0, settleStartNs = 0, flashUntilNs = 0;
     int qualitySinceFull = 0, presents = 0, fullRefreshes = 0;
     float settleMsLast = 0;
@@ -140,44 +165,128 @@ struct lpr_outline {
 
 namespace {
 
+PageSpec pageSpecFor(lp_document* doc, int index) {
+    PageSpec s{};
+    lp_page_box_init(&s.box);
+    if (lp_document_page_box(doc, index, &s.box) != LP_OK) {
+        s.box.x0 = 0, s.box.y0 = 0, s.box.x1 = 612, s.box.y1 = 792;
+    }
+    const double w = std::abs(s.box.x1 - s.box.x0), h = std::abs(s.box.y1 - s.box.y0);
+    const bool turned = s.box.rotate == 90 || s.box.rotate == 270;
+    s.width = std::max(1.0, turned ? h : w);
+    s.height = std::max(1.0, turned ? w : h);
+    return s;
+}
+
+// Cancels and joins the search worker. Call without holding docMutex.
+void stopSearch(lpr_canvas* c) {
+    std::lock_guard<std::mutex> lock(c->searchMutex);
+    if (c->searchToken) lp_cancel_fire(c->searchToken);
+    if (c->searchThread.joinable()) c->searchThread.join();
+    c->searchToken = nullptr;
+}
+
+// Stops the background indexer. Call without holding docMutex: the indexer may be waiting for it.
+void stopIndexer(lpr_canvas* c) {
+    if (c->cancel) lp_cancel_fire(c->cancel);
+    ++c->indexGen;
+    c->indexing = false;
+    if (c->indexer.joinable()) c->indexer.join();
+}
+
+// Virtual size of this process in bytes (0 when unknown). On 32-bit devices the address space is a
+// hard limit: background indexing stops before the rest of the process runs out of room.
+int64_t processVirtualBytes() {
+#if defined(__linux__)
+    FILE* f = std::fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    long long pages = 0;
+    const bool ok = std::fscanf(f, "%lld", &pages) == 1;
+    std::fclose(f);
+    const long pageSize = sysconf(_SC_PAGESIZE);
+    return ok && pages > 0 && pageSize > 0 ? int64_t(pages) * int64_t(pageSize) : 0;
+#else
+    return 0;
+#endif
+}
+
 void closeDocument(lpr_canvas* c) {
+    c->scheduler->setCancel(nullptr);
     c->scheduler->setDocument(nullptr, {});
     if (c->doc) lp_document_close(c->doc);
     c->doc = nullptr;
-    c->pages.clear();
+    c->pages.reset();
+    c->pageCountValue = 0;
+    c->pagesIndexed = 0;
     c->loadPercent = 0;
+    if (c->cancel) {
+        lp_cancel_destroy(c->cancel);
+        c->cancel = nullptr;
+    }
 }
 
 lpr_status adopt(lpr_canvas* c, lp_document* doc) {
-    std::vector<PageSpec> pages;
-    std::vector<double> widths, heights;
+    stopSearch(c);
+    stopIndexer(c);
     lp_document_info info;
     lp_document_info_init(&info);
     lp_document_get_info(doc, &info);
-    if (!info.pages_complete) lp_document_complete_pages(doc);
-    lp_document_get_info(doc, &info);
-    for (int i = 0; i < info.page_count; ++i) {
-        PageSpec s{};
-        lp_page_box_init(&s.box);
-        if (lp_document_page_box(doc, i, &s.box) != LP_OK) {
-            s.box.x0 = 0, s.box.y0 = 0, s.box.x1 = 612, s.box.y1 = 792;
+    if (info.pages_complete) {
+        // The page tree is already read: every page's box is known now.
+        std::vector<PageSpec> pages;
+        std::vector<double> widths, heights;
+        pages.reserve(size_t(std::max(0, info.page_count)));
+        widths.reserve(size_t(std::max(0, info.page_count)));
+        heights.reserve(size_t(std::max(0, info.page_count)));
+        for (int i = 0; i < info.page_count; ++i) {
+            PageSpec s = pageSpecFor(doc, i);
+            widths.push_back(s.width);
+            heights.push_back(s.height);
+            pages.push_back(s);
         }
-        const double w = std::abs(s.box.x1 - s.box.x0), h = std::abs(s.box.y1 - s.box.y0);
-        const bool turned = s.box.rotate == 90 || s.box.rotate == 270;
-        s.width = std::max(1.0, turned ? h : w);
-        s.height = std::max(1.0, turned ? w : h);
-        widths.push_back(s.width);
-        heights.push_back(s.height);
-        pages.push_back(s);
+        {
+            auto shared = std::make_shared<std::vector<PageSpec>>(std::move(pages));
+            std::lock_guard<std::mutex> docLock(c->docMutex);
+            closeDocument(c);
+            c->doc = doc;
+            c->pages = shared;
+            c->pageCountValue = int(shared->size());
+            c->pagesIndexed = int(shared->size());
+            {
+                std::lock_guard<std::mutex> lock(c->inputMutex);
+                c->layout.set(std::move(widths), std::move(heights));
+                c->camera.setLayout(&c->layout);
+                c->camera.goToPage(0);
+                if (c->camera.paged())
+                    c->camera.fitPage();
+                else
+                    c->camera.fitWidth();
+                c->fullWanted = true;  // a new document clears the panel
+            }
+            c->scheduler->setDocument(doc, shared);
+            ++c->docGeneration;  // the compositor drops the previous document's tiles
+        }
+        if (c->options.wake) c->options.wake(c->options.wake_user);
+        return LPR_OK;
     }
+
+    // Phase 1: the first page is laid out and drawn at once; the rest of the page tree is read in the
+    // background.
+    const PageSpec first = pageSpecFor(doc, 0);
+    auto firstPages = std::make_shared<std::vector<PageSpec>>(1, first);
+    lp_cancel* cancel = nullptr;
+    lp_cancel_create(&cancel);
     {
         std::lock_guard<std::mutex> docLock(c->docMutex);
         closeDocument(c);
         c->doc = doc;
-        c->pages = pages;
+        c->pages = firstPages;
+        c->pageCountValue = std::max(1, info.page_count);
+        c->pagesIndexed = 1;
+        c->cancel = cancel;
         {
             std::lock_guard<std::mutex> lock(c->inputMutex);
-            c->layout.set(widths, heights);
+            c->layout.set({first.width}, {first.height});
             c->camera.setLayout(&c->layout);
             c->camera.goToPage(0);
             if (c->camera.paged())
@@ -186,10 +295,124 @@ lpr_status adopt(lpr_canvas* c, lp_document* doc) {
                 c->camera.fitWidth();
             c->fullWanted = true;  // a new document clears the panel
         }
-        c->scheduler->setDocument(doc, std::move(pages));
+        c->scheduler->setCancel(cancel);
+        c->scheduler->setDocument(doc, firstPages);
         ++c->docGeneration;  // the compositor drops the previous document's tiles
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
+
+    // Phase 2: read every page box and publish the full layout. The page tree is walked lazily, one
+    // page at a time: the engine holds its document lock only for each step, so page 0 renders meanwhile.
+    const uint64_t gen = ++c->indexGen;
+    const int declared = std::max(1, info.page_count);
+    c->indexing = true;
+    c->indexer = std::thread([c, doc, gen, declared, first] {
+        try {
+            std::vector<PageSpec> pages;
+            std::vector<double> widths, heights;
+            const size_t initial = std::min<size_t>(size_t(declared), 4096);
+            pages.reserve(initial);
+            widths.reserve(initial);
+            heights.reserve(initial);
+            pages.push_back(first);
+            widths.push_back(first.width);
+            heights.push_back(first.height);
+            bool stopped = false;
+            for (int i = 1; i < declared; ++i) {
+                if (c->indexGen.load() != gen) return;
+                if ((i & 255) == 0 && sizeof(void*) == 4) {
+                    const int64_t vm = processVirtualBytes();
+                    if (vm > (int64_t(2) << 30) + (int64_t(700) << 20)) {  // leave room in a 32-bit address space
+                        stopped = true;
+                        break;
+                    }
+                }
+                PageSpec s{};
+                lp_page_box_init(&s.box);
+                const lp_status boxStatus = lp_document_page_box(doc, i, &s.box);
+                if (boxStatus == LP_OK) {
+                    const double w = std::abs(s.box.x1 - s.box.x0), h = std::abs(s.box.y1 - s.box.y0);
+                    const bool turned = s.box.rotate == 90 || s.box.rotate == 270;
+                    s.width = std::max(1.0, turned ? h : w);
+                    s.height = std::max(1.0, turned ? w : h);
+                } else if (boxStatus == LP_ERR_MEMORY || boxStatus == LP_ERR_ARGUMENT) {
+                    // Out of memory reading the page tree, or the tree turned out shorter than the file
+                    // declared: keep the pages read so far.
+                    stopped = true;
+                    break;
+                } else {
+                    s.box.x0 = 0, s.box.y0 = 0, s.box.x1 = 612, s.box.y1 = 792;
+                    s.width = 612, s.height = 792;
+                }
+                try {
+                    widths.push_back(s.width);
+                    heights.push_back(s.height);
+                    pages.push_back(s);
+                } catch (...) {
+                    // Out of memory: keep the pages read so far.
+                    widths.resize(pages.size());
+                    heights.resize(pages.size());
+                    stopped = true;
+                    break;
+                }
+                c->pagesIndexed.store(i + 1);
+            }
+            int n = int(pages.size());
+            if (!stopped) {
+                lp_document_info full;
+                lp_document_info_init(&full);
+                lp_document_get_info(doc, &full);
+                const int found = std::max(0, full.page_count);
+                if (full.pages_complete && found < n) {  // the file declared more pages than it has
+                    n = found;
+                    pages.resize(size_t(n));
+                    widths.resize(size_t(n));
+                    heights.resize(size_t(n));
+                }
+            }
+            {
+                std::lock_guard<std::mutex> docLock(c->docMutex);
+                if (c->indexGen.load() != gen) return;
+                {
+                    std::lock_guard<std::mutex> lock(c->inputMutex);
+                    // The camera stays where it is: page 0 keeps its box. If laying out every page read
+                    // does not fit in memory, fewer pages are kept.
+                    for (;;) {
+                        try {
+                            c->layout.set(std::vector<double>(widths.begin(), widths.begin() + n),
+                                          std::vector<double>(heights.begin(), heights.begin() + n));
+                            break;
+                        } catch (...) {
+                            if (n <= 1) throw;
+                            n = std::max(1, n / 2);
+                            pages.resize(size_t(n));
+                            widths.resize(size_t(n));
+                            heights.resize(size_t(n));
+                            try {
+                                pages.shrink_to_fit();
+                                widths.shrink_to_fit();
+                                heights.shrink_to_fit();
+                            } catch (...) {
+                            }
+                        }
+                    }
+                }
+                auto shared = std::make_shared<std::vector<PageSpec>>(std::move(pages));
+                c->pages = shared;
+                c->pageCountValue = n;
+                c->pagesIndexed.store(n);
+                c->lastWanted.clear();  // the scheduler dropped its queue: ask for the tiles again
+                c->scheduler->setDocument(doc, shared, /*keep_tiles=*/true);
+                c->indexing = false;
+            }
+            if (c->options.wake) c->options.wake(c->options.wake_user);
+        } catch (...) {
+            // The engine may fail to read a huge page tree (out of memory): the first page and the pages
+            // read so far stay usable.
+            c->indexing = false;
+            if (c->options.wake) c->options.wake(c->options.wake_user);
+        }
+    });
     return LPR_OK;
 }
 
@@ -197,6 +420,27 @@ int baseLevel(const lpr_canvas* c) {
     // A whole-page fallback about 256 pixels wide (one tile), kept for every visible page.
     const double w = std::max(1.0, c->layout.width() - 2 * Layout::kGap);
     return std::clamp(int(std::floor(2 * std::log2(256.0 / w))), kMinLevel, kMaxLevel);
+}
+
+// p95 of the recent frame times, without allocating.
+float frameP95Ms(const lpr_canvas* c) {
+    const int n = std::min(c->statsCount, kStatsWindow);
+    if (n <= 0) return 0;
+    std::array<float, kStatsWindow> v{};
+    std::copy_n(c->frameMs.begin(), n, v.begin());
+    const int i = std::min(n - 1, int(0.95 * double(n)));
+    std::nth_element(v.begin(), v.begin() + i, v.begin() + n);
+    return v[size_t(i)];
+}
+
+// Upload time per frame: more while frames have headroom, less when they run long; e-paper keeps the
+// base budget unless settling has been slow.
+double uploadBudgetMs(const lpr_canvas* c, bool epaper) {
+    if (epaper) return c->settleMsLast > 400.f ? kUploadBudgetTightMs : kUploadBudgetBaseMs;
+    const float p95 = frameP95Ms(c);
+    if (p95 > 14.f) return kUploadBudgetTightMs;
+    if (p95 < 12.f && c->scheduler->queued() > 8) return kUploadBudgetHeadroomMs;
+    return kUploadBudgetBaseMs;
 }
 
 // Uploads finished tiles within the budget; returns how many.
@@ -216,7 +460,7 @@ size_t uploadTiles(lpr_canvas* c, double budgetMs) {
             c->backend->destroyTexture(it->second.texture);
             c->gpuBytes -= it->second.bytes;
         }
-        it->second = {tex, int64_t(t.width) * t.height * 4, c->frame};
+        it->second = {tex, int64_t(t.width - 2) * (t.height - 2) * 4, c->frame};  // the texture drops the bleed
         c->gpuBytes += it->second.bytes;
     }
     c->uploadMsLast = float(msSince(start));
@@ -225,10 +469,16 @@ size_t uploadTiles(lpr_canvas* c, double budgetMs) {
 
 void evict(lpr_canvas* c) {
     const int64_t budget = c->options.cache_bytes;
+    // The provisional layer (the last complete presentation) stays while the current level has no tile
+    // covering the same page area.
+    auto provisional = [&](const TileKey& k) {
+        if (c->lastPresentedLevel < 0 || k.level != c->lastPresentedLevel) return false;
+        return c->gpu.find(TileKey{k.page, c->level, k.tx, k.ty}) == c->gpu.end();
+    };
     while (c->gpuBytes > budget) {
         auto victim = c->gpu.end();
         for (auto it = c->gpu.begin(); it != c->gpu.end(); ++it)
-            if (it->second.lastFrame < c->frame &&
+            if (it->second.lastFrame < c->frame && !provisional(it->first) &&
                 (victim == c->gpu.end() || it->second.lastFrame < victim->second.lastFrame))
                 victim = it;
         if (victim == c->gpu.end()) break;  // everything is on screen
@@ -266,6 +516,7 @@ void publishStats(lpr_canvas* c, float frameMs) {
     s.presents = c->presents;
     s.full_refreshes = c->fullRefreshes;
     s.settle_ms_last = c->settleMsLast;
+    s.pages_indexed = c->pagesIndexed.load();
     s.load_percent = c->loadPercent.load(std::memory_order_relaxed);
     s.tiles_from_disk = c->scheduler->tilesFromDisk();
     std::lock_guard<std::mutex> lock(c->statsMutex);
@@ -298,6 +549,7 @@ void command(lpr_canvas* c, F&& f) {
         before = c->camera.page();
         f(c->camera);
         after = c->camera.page();
+        if (after != before) c->lastDirection = after > before ? 1 : -1;
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
     if (after != before && c->options.event) c->options.event(c->options.event_user, LPR_EVENT_PAGE, after);
@@ -420,6 +672,183 @@ float targetY(const lp_page_box& b, const lp_action& a) {
 
 }  // namespace
 
+lpr_status lpr_canvas_fingerprint(lpr_canvas* c, char out[65]) {
+    if (!c || !out) return LPR_ERR_ARGUMENT;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->doc) return LPR_ERR_ARGUMENT;
+    out[0] = 0;
+    const lp_status s = lp_document_fingerprint(c->doc, out);
+    return s == LP_OK ? LPR_OK : LPR_ERR_INTERNAL;
+}
+
+lpr_status lpr_canvas_view_pos(lpr_canvas* c, int* page, float* x, float* y, float* zoom) {
+    if (!c) return LPR_ERR_ARGUMENT;
+    std::lock_guard<std::mutex> docLock(c->docMutex);
+    if (!c->doc) return LPR_ERR_ARGUMENT;
+    std::lock_guard<std::mutex> lock(c->inputMutex);
+    if (page) *page = c->camera.page();
+    if (x) *x = float(c->camera.x());
+    if (y) *y = float(c->camera.y());
+    if (zoom) *zoom = float(c->camera.zoom());
+    return LPR_OK;
+}
+
+lpr_status lpr_canvas_set_pos(lpr_canvas* c, int page, float x, float y, float zoom) {
+    if (!c) return LPR_ERR_ARGUMENT;
+    {
+        std::lock_guard<std::mutex> docLock(c->docMutex);
+        if (!c->doc) return LPR_ERR_ARGUMENT;
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        if (c->camera.paged()) {
+            c->camera.goToPage(page);
+        } else {
+            c->camera.set(double(x), double(y), double(zoom));
+        }
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+    return LPR_OK;
+}
+
+size_t lpr_canvas_page_label(lpr_canvas* c, int index, char* buf, size_t cap) {
+    if (!c) return 0;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->doc || index < 0) return 0;
+    return lp_document_page_label(c->doc, index, buf, cap);
+}
+
+lpr_status lpr_canvas_page_thumbnail(lpr_canvas* c, int page, int maxWidth, int* w, int* h, uint32_t* rgba) {
+    if (!c || !w || !h || maxWidth <= 0) return LPR_ERR_ARGUMENT;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->doc || !c->pages || page < 0 || page >= int(c->pages->size())) return LPR_ERR_ARGUMENT;
+    const PageSpec& spec = (*c->pages)[size_t(page)];
+    const int width = std::clamp(maxWidth, 8, 2048);
+    const int height = std::max(1, lp_fit_height(&spec.box, width));
+    *w = width;
+    *h = height;
+    if (!rgba) return LPR_OK;
+    lp_load_options lo;
+    lp_load_options_init(&lo);
+    lo.text = 0;
+    lp_page* p = nullptr;
+    if (lp_page_load(c->doc, page, &lo, &p) != LP_OK || !p) return LPR_ERR_INTERNAL;
+    lp_render_params rp;
+    lp_render_params_init(&rp);
+    lp_fit_matrix(&spec.box, width, 1.0, rp.matrix);
+    rp.background = 0xFFFFFFFFu;
+    rp.threads = 1;
+    lp_bitmap bm{rgba, width, height, size_t(width) * 4, LP_PIXEL_NATIVE};
+    const lp_status s = lp_page_render(p, &rp, &bm);
+    lp_page_close(p);
+    return s == LP_OK ? LPR_OK : LPR_ERR_INTERNAL;
+}
+
+void lpr_search_options_init(lpr_search_options* o) {
+    if (!o) return;
+    std::memset(o, 0, sizeof *o);
+    o->size = sizeof *o;
+}
+
+namespace {
+
+lp_search_options toEngineOptions(const lpr_search_options* o) {
+    lp_search_options so;
+    lp_search_options_init(&so);
+    if (o && o->size >= sizeof(lpr_search_options)) {
+        so.match_case = o->match_case;
+        so.match_diacritics = o->match_diacritics;
+        so.whole_word = o->whole_word;
+    }
+    return so;
+}
+
+struct SearchCallbackCtx {
+    lpr_search_callback callback;
+    void* user;
+};
+
+int searchCallback(void* u, int page, int matchIndex, int matchCount, const char* snippet, int offset, int length) {
+    auto* ctx = static_cast<SearchCallbackCtx*>(u);
+    const std::string copy(snippet ? snippet : "");  // the engine's string lives for this call only
+    return ctx->callback(ctx->user, page, matchIndex, matchCount, copy.c_str(), offset, length);
+}
+
+}  // namespace
+
+lpr_status lpr_canvas_search(lpr_canvas* c, const char* query, const lpr_search_options* options, int first,
+                             int last, lpr_search_callback callback, void* user, lp_cancel* cancel) {
+    if (!c || !query || !callback) return LPR_ERR_ARGUMENT;
+    stopSearch(c);
+    if (cancel) lp_cancel_reset(cancel);  // a previous search may have fired the same token
+    lp_document* doc = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        doc = c->doc;
+    }
+    if (!doc) return LPR_ERR_ARGUMENT;
+    const lp_search_options so = toEngineOptions(options);
+    const std::string q(query);
+    SearchCallbackCtx ctx{callback, user};
+    {
+        std::lock_guard<std::mutex> lock(c->searchMutex);
+        c->searchToken = cancel;
+        c->searchThread = std::thread([doc, q, so, first, last, ctx, cancel]() mutable {
+            lp_document_search_snippets(doc, q.c_str(), &so, first, last, 60, searchCallback, &ctx, cancel);
+        });
+    }
+    return LPR_OK;
+}
+
+int lpr_canvas_match_quads(lpr_canvas* c, int page, const char* query, const lpr_search_options* options,
+                           int matchIndex, float* quads, int cap) {
+    if (!c || !query || !*query || matchIndex < 0 || cap < 0 || (cap > 0 && !quads)) return 0;
+    std::lock_guard<std::mutex> docLock(c->docMutex);
+    if (!c->doc || !c->pages || page < 0 || page >= int(c->pages->size())) return 0;
+    const PageSpec& spec = (*c->pages)[size_t(page)];
+    lp_load_options lo;
+    lp_load_options_init(&lo);
+    lo.text = 1;  // search needs the page's text
+    lp_page* p = nullptr;
+    if (lp_page_load(c->doc, page, &lo, &p) != LP_OK || !p) return 0;
+    int written = 0;
+    lp_text* text = nullptr;
+    if (lp_page_text(p, &text) == LP_OK && text) {
+        const lp_search_options so = toEngineOptions(options);
+        int mi = 0, mc = 0;
+        if (lp_text_find(text, query, &so, matchIndex, &mi, &mc) && mc > 0) {
+            lp_quad q[64];
+            const int total = lp_text_selection(text, mi, mc, q, 64);
+            double m[6];
+            lp_fit_matrix(&spec.box, 1024, 1.0, m);
+            const int H = std::max(1, lp_fit_height(&spec.box, 1024));
+            for (int k = 0; k < total && k < cap; ++k) {
+                const double xs[4] = {q[k].x0, q[k].x1, q[k].x2, q[k].x3};
+                const double ys[4] = {q[k].y0, q[k].y1, q[k].y2, q[k].y3};
+                for (int j = 0; j < 4; ++j) {
+                    const double nx = (m[0] * xs[j] + m[2] * ys[j] + m[4]) / 1024.0;
+                    const double ny = (m[1] * xs[j] + m[3] * ys[j] + m[5]) / double(H);
+                    quads[4 * k + 2 * j] = float(nx);
+                    quads[4 * k + 2 * j + 1] = float(ny);
+                }
+            }
+            written = std::min(total, cap);
+        }
+        lp_text_close(text);
+    }
+    lp_page_close(p);
+    return written;
+}
+
+void lpr_canvas_set_highlight(lpr_canvas* c, int page, const float* quads, int count) {
+    if (!c) return;
+    {
+        std::lock_guard<std::mutex> lock(c->highlightMutex);
+        c->highlightQuads.clear();
+        c->highlightPage = count > 0 && quads ? page : -1;
+        if (count > 0 && quads) c->highlightQuads.assign(quads, quads + size_t(count) * 8);
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
+}
+
 lpr_status lpr_canvas_outline(lpr_canvas* c, lpr_outline** out) {
     if (!c || !out) return LPR_ERR_ARGUMENT;
     *out = nullptr;
@@ -428,7 +857,11 @@ lpr_status lpr_canvas_outline(lpr_canvas* c, lpr_outline** out) {
     std::lock_guard<std::mutex> lock(c->docMutex);
     o->generation = c->docGeneration;
     lp_outline* src = nullptr;
-    if (c->doc && lp_document_outline(c->doc, &src) == LP_OK && src) {
+    // Resolving destinations walks the whole page tree: skip while it is not complete yet.
+    lp_document_info info;
+    lp_document_info_init(&info);
+    const bool pagesComplete = c->doc && lp_document_get_info(c->doc, &info) == LP_OK && info.pages_complete;
+    if (pagesComplete && lp_document_outline(c->doc, &src) == LP_OK && src) {
         const int n = lp_outline_count(src);
         o->items.reserve(size_t(std::max(0, n)));
         for (int i = 0; i < n; ++i) {
@@ -443,9 +876,9 @@ lpr_status lpr_canvas_outline(lpr_canvas* c, lpr_outline** out) {
             }
             if (lp_outline_action(src, i, &a) == LP_OK && a.kind == LP_ACTION_GOTO) {
                 if (a.page < 0 && a.name) lp_document_find_dest(c->doc, a.name, &a);  // a named destination
-                if (a.page >= 0 && a.page < int(c->pages.size())) {
+                if (c->pages && a.page >= 0 && a.page < int(c->pages->size())) {
                     item.page = a.page;
-                    item.y = targetY(c->pages[size_t(a.page)].box, a);
+                    item.y = targetY((*c->pages)[size_t(a.page)].box, a);
                     char buf[64];
                     const size_t len = lp_document_page_label(c->doc, a.page, buf, sizeof buf);
                     item.label = len > 0 ? std::string(buf) : std::to_string(a.page + 1);
@@ -534,6 +967,7 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
     }
     if (c->options.tile_size <= 0) c->options.tile_size = 512;
     if (c->options.cache_bytes <= 0) c->options.cache_bytes = int64_t(192) << 20;
+    if (c->options.page_cache_bytes <= 0) c->options.page_cache_bytes = int64_t(64) << 20;
     if (!(c->options.density > 0)) c->options.density = 1;
     lpr_canvas_display_init(&c->display);
     auto wake = c->options.wake;
@@ -562,6 +996,8 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
 
 void lpr_canvas_destroy(lpr_canvas* c) {
     if (!c) return;
+    stopSearch(c);
+    stopIndexer(c);
     {
         std::lock_guard<std::mutex> lock(c->docMutex);
         closeDocument(c);
@@ -587,9 +1023,7 @@ lpr_status lpr_canvas_open_file(lpr_canvas* c, const char* path, const char* pas
 }
 
 int lpr_canvas_page_count(const lpr_canvas* c) {
-    if (!c) return 0;
-    std::lock_guard<std::mutex> lock(c->docMutex);
-    return int(c->pages.size());
+    return c ? c->pageCountValue.load() : 0;
 }
 
 lpr_status lpr_canvas_gpu_attach(lpr_canvas* c) {
@@ -630,6 +1064,7 @@ void lpr_canvas_touch(lpr_canvas* c, int count, const int32_t* ids, const float*
         before = c->camera.page();
         action = c->camera.touch(p, seconds(timeNs), cancelled != 0);
         after = c->camera.page();
+        if (after != before) c->lastDirection = after > before ? 1 : -1;
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
     if (!c->options.event) return;
@@ -652,6 +1087,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         c->lastFrameNs = 0;
         c->frame = 0;
         c->presentedAny = c->presentedFast = c->presentedComplete = c->timedOut = false;
+        c->lastPresentedLevel = -1;
         c->settleStartNs = c->flashUntilNs = 0;
         c->qualitySinceFull = c->presents = c->fullRefreshes = 0;
     }
@@ -659,6 +1095,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     Camera cam;
     lpr_canvas_display display;
     bool animating, touching, refresh, full;
+    int readingDirection;
     {
         std::lock_guard<std::mutex> lock(c->inputMutex);
         animating = c->camera.advance(seconds(frameTimeNs));
@@ -667,10 +1104,18 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         display = c->display;
         refresh = c->refreshWanted;
         full = c->fullWanted;
+        readingDirection = c->lastDirection;
+    }
+    int highlightOnPage = -1;
+    std::vector<float> highlight;
+    {
+        std::lock_guard<std::mutex> lock(c->highlightMutex);
+        highlightOnPage = c->highlightPage;
+        if (highlightOnPage >= 0) highlight = c->highlightQuads;
     }
     const bool epaper = display.epaper != 0;
     const bool still = !animating && !touching;
-    size_t uploaded = uploadTiles(c, kUploadBudgetMs);
+    size_t uploaded = uploadTiles(c, uploadBudgetMs(c, epaper));
 
     const int T = c->options.tile_size;
     const Rect view = cam.visible();
@@ -704,7 +1149,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     const double oxDoc = firstFrame ? view.x : cxDoc, oyDoc = firstFrame ? view.y : cyDoc;
     auto addTiles = [&](int page, int lvl, const Rect& area, std::vector<std::pair<double, TileKey>>& outv) {
         const Rect& pr = c->layout.page(page);
-        const PageGrid g = pageGrid(c->pages[size_t(page)].box, pr.w, pr.h, lvl, T);
+        const PageGrid g = pageGrid((*c->pages)[size_t(page)].box, pr.w, pr.h, lvl, T);
         const int tx0 = std::max(0, int(std::floor((area.x - pr.x) * g.scaleX / T)));
         const int ty0 = std::max(0, int(std::floor((area.y - pr.y) * g.scaleY / T)));
         const int tx1 = std::min(g.columns - 1, int(std::floor((area.right() - pr.x) * g.scaleX / T)));
@@ -731,7 +1176,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         // complete and within a bounded time (workers keep finishing prefetch tiles meanwhile).
         const auto waitStart = std::chrono::steady_clock::now();
         while (!complete && msSince(waitStart) < kWaitUploadBudgetMs) {
-            const size_t n = uploadTiles(c, 4);
+            const size_t n = uploadTiles(c, uploadBudgetMs(c, epaper));
             if (n == 0) break;
             uploaded += n;
             complete = allSharp();
@@ -744,7 +1189,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     bool present = true, again = false;
     lpr_update update = LPR_UPDATE_NORMAL;
     bool flash = false;
-    if (epaper && c->pages.empty()) {
+    if (epaper && (!c->pages || c->pages->empty())) {
         present = false;  // no document yet: keep the screen as it is (no flash for nothing)
     } else if (epaper && c->flashUntilNs) {
         // The black frame of a flash is on screen: the page follows once the panel has shown it.
@@ -835,12 +1280,33 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         const Rect& pr = c->layout.page(i);
         int x, y, w, h;
         toScreen(pr, &x, &y, &w, &h);
-        if (present && c->backend) c->backend->fillRect(x, y, w, h, kPaper);
+        // Provisional layer: if the last complete presentation covers the visible part of the page, its
+        // tiles stand in for the white paper until the new level is ready (no white flash on zoom).
+        bool provisionalCover = false;
+        if (c->lastPresentedLevel >= 0 && c->lastPresentedLevel != target) {
+            const double vx0 = std::max(pr.x, view.x), vx1 = std::min(pr.right(), view.right());
+            const double vy0 = std::max(pr.y, view.y), vy1 = std::min(pr.bottom(), view.bottom());
+            if (vx0 < vx1 && vy0 < vy1) {
+                const PageGrid g = pageGrid((*c->pages)[size_t(i)].box, pr.w, pr.h, c->lastPresentedLevel, T);
+                const int tx0 = std::clamp(int(std::floor((vx0 - pr.x) * g.scaleX / T)), 0, g.columns - 1);
+                const int ty0 = std::clamp(int(std::floor((vy0 - pr.y) * g.scaleY / T)), 0, g.rows - 1);
+                const int tx1 = std::clamp(int(std::floor((vx1 - pr.x) * g.scaleX / T)), 0, g.columns - 1);
+                const int ty1 = std::clamp(int(std::floor((vy1 - pr.y) * g.scaleY / T)), 0, g.rows - 1);
+                provisionalCover = true;
+                for (int ty = ty0; ty <= ty1 && provisionalCover; ++ty)
+                    for (int tx = tx0; tx <= tx1; ++tx)
+                        if (!c->gpu.count(TileKey{i, c->lastPresentedLevel, tx, ty})) {
+                            provisionalCover = false;
+                            break;
+                        }
+            }
+        }
+        if (present && c->backend && !provisionalCover) c->backend->fillRect(x, y, w, h, kPaper);
         // Everything cached for this page that is on screen, coarse first so that sharper tiles cover it.
         drawList.clear();
         for (auto& [k, t] : c->gpu) {
-            if (k.page != i || k.level > target + 2) continue;
-            const PageGrid g = pageGrid(c->pages[size_t(i)].box, pr.w, pr.h, k.level, T);
+            if (k.page != i || (k.level > target + 2 && k.level != c->lastPresentedLevel)) continue;
+            const PageGrid g = pageGrid((*c->pages)[size_t(i)].box, pr.w, pr.h, k.level, T);
             if (!tileRect(pr, g, k.tx, k.ty, T).intersects(view)) continue;
             t.lastFrame = c->frame;
             drawList.push_back({k, t.texture});
@@ -849,9 +1315,23 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         std::stable_sort(drawList.begin(), drawList.end(),
                          [](const auto& a, const auto& b) { return a.first.level < b.first.level; });
         for (const auto& [k, tex] : drawList) {
-            const PageGrid g = pageGrid(c->pages[size_t(i)].box, pr.w, pr.h, k.level, T);
+            const PageGrid g = pageGrid((*c->pages)[size_t(i)].box, pr.w, pr.h, k.level, T);
             toScreen(tileRect(pr, g, k.tx, k.ty, T), &x, &y, &w, &h);
             c->backend->drawTexture(tex, x, y, w, h);
+        }
+        if (present && c->backend && highlightOnPage == i) {
+            // Search match quads, in normalised page coordinates.
+            for (size_t q = 0; q + 7 < highlight.size(); q += 8) {
+                double minX = highlight[q], maxX = highlight[q], minY = highlight[q + 1], maxY = highlight[q + 1];
+                for (int j = 1; j < 4; ++j) {
+                    const double qx = highlight[q + size_t(2 * j)], qy = highlight[q + size_t(2 * j + 1)];
+                    minX = std::min(minX, qx), maxX = std::max(maxX, qx);
+                    minY = std::min(minY, qy), maxY = std::max(maxY, qy);
+                }
+                const Rect r{pr.x + minX * pr.w, pr.y + minY * pr.h, (maxX - minX) * pr.w, (maxY - minY) * pr.h};
+                toScreen(r, &x, &y, &w, &h);
+                c->backend->fillRect(x, y, w, h, kHighlight);
+            }
         }
     }
     if (present && c->backend) c->backend->end();
@@ -860,6 +1340,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         c->presentedAny = true;
         c->presentedFast = update == LPR_UPDATE_FAST;
         c->presentedComplete = complete;
+        if (complete) c->lastPresentedLevel = target;
         c->lastPresentNs = frameTimeNs;
         ++c->presents;
     }
@@ -887,6 +1368,10 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         c->shownPages.clear();
         for (int i = first; i <= last; ++i) c->shownPages.insert(i);
     }
+    // Direction of travel: a fling wins; otherwise the direction of the last page change; down at rest.
+    const double vy = cam.velocityY();
+    const int dir = vy > 0 ? 1 : (vy < 0 ? -1 : (readingDirection != 0 ? readingDirection : 1));
+    c->scheduler->setPrefetchHint(dir, cam.page());
     std::vector<std::pair<double, TileKey>> pre;
     if (cam.paged() && c->layout.count() > 0) {
         // The rest of a zoomed page, then the next and previous pages, so that turns show at once.
@@ -899,12 +1384,12 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
             const Rect around{view.x - view.w, view.y - view.h, view.w * 3, view.h * 3};
             addTiles(p, target, around, pre);
         }
-        for (int n : {p + 1, p - 1}) {
-            if (n < 0 || n >= c->layout.count()) continue;
+        auto prefetchPage = [&](int n) {
+            if (n < 0 || n >= c->layout.count()) return;
             const Rect& nr = c->layout.page(n);
             const int level = atFit ? levelFor(std::min(cam.viewWidth() / nr.w, cam.viewHeight() / nr.h)) : target;
             addTiles(n, std::min(base, level), nr, pre);
-            if (!still) continue;
+            if (!still) return;
             if (atFit) {
                 addTiles(n, level, nr, pre);
             } else {
@@ -914,16 +1399,21 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
                                            : Rect{nr.right() - view.w, nr.bottom() - view.h, view.w, view.h};
                 addTiles(n, level, landing, pre);
             }
-        }
+        };
+        // The next page and the previous one, then the page after the next in the direction of travel.
+        prefetchPage(p + dir);
+        prefetchPage(p - dir);
+        prefetchPage(p + 2 * dir);
     } else {
-        // One screen ahead in the direction of travel (down when at rest).
-        const double dir = cam.velocityY() < 0 ? -1 : 1;
-        const Rect ahead{view.x, view.y + dir * view.h, view.w, view.h};
-        int pf0 = 0, pf1 = -1;
-        c->layout.pagesIn(ahead.y, ahead.bottom(), &pf0, &pf1);
-        for (int i = pf0; i <= pf1; ++i) {
-            addTiles(i, base, c->layout.page(i), pre);
-            if (!animating) addTiles(i, target, ahead, pre);
+        // Two screens ahead in the direction of travel (down when at rest) and one behind.
+        for (int offset : {dir, 2 * dir, -dir}) {
+            const Rect ahead{view.x, view.y + offset * view.h, view.w, view.h};
+            int pf0 = 0, pf1 = -1;
+            c->layout.pagesIn(ahead.y, ahead.bottom(), &pf0, &pf1);
+            for (int i = pf0; i <= pf1; ++i) {
+                addTiles(i, base, c->layout.page(i), pre);
+                if (!animating || offset == dir) addTiles(i, target, ahead, pre);
+            }
         }
     }
     for (auto& [d, k] : pre) wanted.push_back(k);

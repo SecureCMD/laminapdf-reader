@@ -52,11 +52,19 @@ public:
     Scheduler& operator=(const Scheduler&) = delete;
 
     // Replaces the document (nullptr: none). Waits for running renders; drops queued and finished tiles.
-    // The scheduler does not own the document.
-    void setDocument(lp_document* doc, std::vector<PageSpec> pages);
+    // keep_tiles: same document with more pages (the tiles already rendered stay valid).
+    // The page list is shared with the canvas. The scheduler does not own the document.
+    void setDocument(lp_document* doc, std::shared_ptr<const std::vector<PageSpec>> pages, bool keep_tiles = false);
+    // The document's cancel token (owned by the canvas), passed to page loads and renders.
+    void setCancel(lp_cancel* cancel);
     // Optional: progress of page loads, called on the worker thread (bytes of the current content stream
     // consumed and its total).
     void setProgress(std::function<void(int64_t, int64_t)> progress);
+    // Byte budget for cached pages (decoded page objects); 0 = keep none, negative = no limit.
+    void setPageCacheBudget(int64_t bytes);
+    // Reading direction (+1 forward, -1 backward) and current page: the page and its neighbours stay
+    // cached while other pages are evicted by the budget.
+    void setPrefetchHint(int direction, int page);
     // The tiles wanted now, most important first. Replaces what was queued; tiles being rendered or
     // finished are not queued again.
     void submit(const std::vector<TileKey>& wanted);
@@ -87,8 +95,8 @@ private:
         }
     };
     void worker();
-    // Called with m_ held; a page dropped from the cache is moved to 'evicted', to be released unlocked.
-    std::shared_ptr<PageSlot> slotFor(int index, std::shared_ptr<PageSlot>& evicted);
+    // Called with m_ held; pages dropped from the cache are appended to 'evicted', to be released unlocked.
+    std::shared_ptr<PageSlot> slotFor(int index, std::vector<std::shared_ptr<PageSlot>>& evicted);
     void render(const TileKey& key, uint64_t generation);
     uint64_t cacheKey(const TileKey& key) const;
 
@@ -116,10 +124,16 @@ private:
     struct CachedPage {
         std::shared_ptr<PageSlot> slot;
         uint64_t lastUse;
+        int64_t bytes = 0;
     };
     std::map<int, CachedPage> pageCache_;
+    int64_t pageCacheBytes_ = 0;
+    int64_t pageBudgetBytes_ = int64_t(64) << 20;
+    int prefetchPage_ = -1;
     uint64_t useClock_ = 0;
-    static constexpr size_t kPagesKept = 8;
+    bool pinned(int page) const {
+        return prefetchPage_ >= 0 && page >= prefetchPage_ - 1 && page <= prefetchPage_ + 1;
+    }
 
     std::atomic<int> rendering_{0}, rendered_{0}, tilesFromDisk_{0};
     std::atomic<int64_t> renderMicros_{0};

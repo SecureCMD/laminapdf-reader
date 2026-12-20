@@ -7,13 +7,13 @@
 
 package com.laminapdf.reader
 
+import android.os.Handler
+import android.os.Looper
+
 /**
  * The shared canvas (C++). Created and destroyed on the main thread; frames come from the render thread of
  * [CanvasView]. Events arrive on the main thread, inside the calls that cause them.
  */
-/** cacheBytes: GPU memory for tiles (0 = the canvas default). */
-class NativeCanvas(density: Float, cacheBytes: Long = 0) {
-    private var handle: Long = nativeCreate(density, cacheBytes)
 /** cacheBytes: GPU memory for tiles; pageCacheBytes: memory for cached pages (0 = the canvas default);
  *  diskCacheDir: folder for tiles kept between runs (null = none); diskCacheLimit: bytes (0 = 256 MiB). */
 class NativeCanvas(
@@ -35,6 +35,10 @@ class NativeCanvas(
 
     /** The page read changed (0-based), by input or a command. */
     var onPage: ((Int) -> Unit)? = null
+
+    /** A search match arrived (called on the main thread). */
+    var onMatch: ((page: Int, matchIndex: Int, matchCount: Int, snippet: String, offset: Int, length: Int) -> Unit)? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun open(fd: Int): Int = nativeOpenFd(handle, fd)
     val pageCount: Int get() = nativePageCount(handle)
@@ -106,6 +110,41 @@ class NativeCanvas(
 
     fun stats(out: FloatArray) = nativeStats(handle, out)
 
+    /** Starts a search of pages first..last on a worker thread; matches arrive through [onMatch]. */
+    fun search(query: String, flags: Int, first: Int, last: Int): Int =
+        if (handle != 0L) nativeSearchStart(handle, query, flags, first, last) else -1
+
+    /** Stops the search in progress, if any. */
+    fun cancelSearch() {
+        if (handle != 0L) nativeSearchCancel(handle)
+    }
+
+    /** Quads of the match at matchIndex (character index in the page text), normalised to the page. */
+    fun matchQuads(page: Int, query: String, flags: Int, matchIndex: Int): FloatArray =
+        if (handle != 0L) nativeMatchQuads(handle, page, query, flags, matchIndex) else FloatArray(0)
+
+    /** Sets the highlight quads (normalised, 8 floats each); an empty array clears it. */
+    fun setHighlight(page: Int, quads: FloatArray) {
+        if (handle != 0L) nativeSetHighlight(handle, page, if (quads.isEmpty()) null else quads)
+    }
+
+    /** Identity of the open document's bytes (64 hex digits); "" when none. Off the main thread. */
+    fun fingerprint(): String = if (handle != 0L) nativeFingerprint(handle) else ""
+
+    /** The view: [page, x, y, zoom]. */
+    fun viewPos(): FloatArray = if (handle != 0L) nativeViewPos(handle) else FloatArray(4)
+
+    fun setPos(page: Int, x: Float, y: Float, zoom: Float) {
+        if (handle != 0L) nativeSetPos(handle, page, x, y, zoom)
+    }
+
+    /** The page's label ("iv", "A-3"), or "" when the document defines none. */
+    fun pageLabel(page: Int): String = if (handle != 0L) nativePageLabel(handle, page) else ""
+
+    /** [width, height, ARGB pixels...] of the page rendered maxWidth px wide; empty on failure. */
+    fun thumbnail(page: Int, maxWidth: Int): IntArray =
+        if (handle != 0L) nativeThumbnail(handle, page, maxWidth) else IntArray(0)
+
     /** Memory pressure (1 moderate or in the background, 2 critical): frees what the screen does not show. */
     fun trim(level: Int) {
         if (trimmer.isShutdown) return
@@ -137,7 +176,15 @@ class NativeCanvas(
         }
     }
 
-    private external fun nativeCreate(density: Float, cacheBytes: Long): Long
+    /** Called from the native search thread: only posts to the main thread. Returns 0 to keep searching. */
+    @Suppress("unused") // called from native code
+    private fun onSearchResult(page: Int, matchIndex: Int, matchCount: Int, snippet: String, offset: Int, length: Int): Int {
+        mainHandler.post {
+            onMatch?.invoke(page, matchIndex, matchCount, snippet, offset, length)
+        }
+        return 0
+    }
+
     private external fun nativeCreate(
         density: Float,
         cacheBytes: Long,
@@ -167,11 +214,19 @@ class NativeCanvas(
     private external fun nativeGoTo(handle: Long, page: Int, y: Float)
     private external fun nativeOutline(handle: Long): Long
     private external fun nativeOutlineCurrent(handle: Long, outline: Long): Int
+    private external fun nativeSearchStart(handle: Long, query: String, flags: Int, first: Int, last: Int): Int
+    private external fun nativeSearchCancel(handle: Long)
+    private external fun nativeMatchQuads(handle: Long, page: Int, query: String, flags: Int, matchIndex: Int): FloatArray
+    private external fun nativeSetHighlight(handle: Long, page: Int, quads: FloatArray?)
+    private external fun nativeFingerprint(handle: Long): String
+    private external fun nativeViewPos(handle: Long): FloatArray
+    private external fun nativeSetPos(handle: Long, page: Int, x: Float, y: Float, zoom: Float)
+    private external fun nativePageLabel(handle: Long, page: Int): String
+    private external fun nativeThumbnail(handle: Long, page: Int, maxWidth: Int): IntArray
 
     companion object {
         const val STATUS_OK = 0
         const val STATUS_PASSWORD = 4
-        const val STATS_SIZE = 19
         const val STATS_SIZE = 22
 
         const val DRAW_AGAIN = 1

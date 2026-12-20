@@ -11,6 +11,7 @@
 #include <android/looper.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <laminapdf/laminapdf.h>
 #include <laminapdf_reader/canvas.h>
 #include <unistd.h>
 
@@ -31,7 +32,43 @@ struct Bridge {
     std::atomic<bool> pending{false};
     lpr_core* core = nullptr;
     lpr_canvas* canvas = nullptr;
+    lp_cancel* searchCancel = nullptr;
+    jmethodID onSearchResult = nullptr;
 };
+
+// Called on the canvas's search thread: results go back to Kotlin, which posts them to the main thread.
+int searchResult(void* user, int page, int matchIndex, int matchCount, const char* snippet, int offset, int length) {
+    auto* b = static_cast<Bridge*>(user);
+    if (!b->vm || !b->listener || !b->onSearchResult) return 0;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (b->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (b->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return 0;
+        attached = true;
+    }
+    jint result = 0;
+    jstring js = env->NewStringUTF(snippet ? snippet : "");
+    if (js) {
+        result = env->CallIntMethod(b->listener, b->onSearchResult, jint(page), jint(matchIndex), jint(matchCount), js,
+                                    jint(offset), jint(length));
+        env->DeleteLocalRef(js);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            result = 1;
+        }
+    }
+    if (attached) b->vm->DetachCurrentThread();
+    return int(result);
+}
+
+lpr_search_options searchOptions(jint flags) {
+    lpr_search_options o;
+    lpr_search_options_init(&o);
+    o.match_case = (flags & 1) != 0;
+    o.match_diacritics = (flags & 2) != 0;
+    o.whole_word = (flags & 4) != 0;
+    return o;
+}
 
 void wake(void* user) {
     auto* b = static_cast<Bridge*>(user);
@@ -68,7 +105,7 @@ Bridge* bridge(jlong handle) {
 extern "C" {
 
 JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIEnv* env, jobject self, jfloat density,
-                                                                            jlong cacheBytes) {
+                                                                            jlong cacheBytes,
                                                                             jlong pageCacheBytes, jstring cacheDir,
                                                                             jlong cacheLimit) {
     auto* b = new Bridge;
@@ -76,6 +113,7 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
     b->listener = env->NewGlobalRef(self);
     b->requestFrame = env->GetMethodID(env->GetObjectClass(self), "requestFrame", "()V");
     b->onEvent = env->GetMethodID(env->GetObjectClass(self), "onEvent", "(II)V");
+    b->onSearchResult = env->GetMethodID(env->GetObjectClass(self), "onSearchResult", "(IIILjava/lang/String;II)I");
     if (pipe2(b->pipe, O_NONBLOCK | O_CLOEXEC) != 0) b->pipe[0] = b->pipe[1] = -1;
     b->looper = ALooper_forThread();
     if (b->looper && b->pipe[0] >= 0) {
@@ -87,6 +125,7 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
     lpr_canvas_options_init(&o);
     o.density = density;
     o.cache_bytes = cacheBytes;
+    o.page_cache_bytes = pageCacheBytes;
     o.wake = wake;
     o.wake_user = b;
     o.event = event;
@@ -96,6 +135,7 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
     o.disk_cache_limit = cacheLimit > 0 ? uint64_t(cacheLimit) : 0;
     lpr_canvas_create(b->core, &o, &b->canvas);
     if (cacheDirUtf) env->ReleaseStringUTFChars(cacheDir, cacheDirUtf);
+    lp_cancel_create(&b->searchCancel);
     return reinterpret_cast<jlong>(b);
 }
 
@@ -104,6 +144,7 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeDestroy(JNIE
     Bridge* b = bridge(h);
     lpr_canvas_gpu_detach(b->canvas, 1);
     lpr_canvas_destroy(b->canvas);
+    lp_cancel_destroy(b->searchCancel);
     lpr_core_destroy(b->core);
     if (b->looper) {
         ALooper_removeFd(b->looper, b->pipe[0]);
@@ -278,6 +319,106 @@ JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeOutlineCurre
     return lpr_canvas_outline_current(bridge(h)->canvas, reinterpret_cast<const lpr_outline*>(o));
 }
 
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearchStart(JNIEnv* env, jobject, jlong h,
+                                                                                jstring query, jint flags, jint first,
+                                                                                jint last) {
+    Bridge* b = bridge(h);
+    const char* utf = env->GetStringUTFChars(query, nullptr);
+    if (!utf) return LPR_ERR_ARGUMENT;
+    const lpr_search_options o = searchOptions(flags);
+    lp_cancel_reset(b->searchCancel);
+    const jint r = jint(lpr_canvas_search(b->canvas, utf, &o, first, last, searchResult, b, b->searchCancel));
+    env->ReleaseStringUTFChars(query, utf);
+    return r;
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSearchCancel(JNIEnv*, jobject, jlong h) {
+    Bridge* b = bridge(h);
+    if (b->searchCancel) lp_cancel_fire(b->searchCancel);
+}
+
+// Quads are 8 floats each: normalised to the displayed page.
+JNIEXPORT jfloatArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeMatchQuads(JNIEnv* env, jobject, jlong h,
+                                                                                      jint page, jstring query,
+                                                                                      jint flags, jint matchIndex) {
+    Bridge* b = bridge(h);
+    const char* utf = env->GetStringUTFChars(query, nullptr);
+    if (!utf) return env->NewFloatArray(0);
+    const lpr_search_options o = searchOptions(flags);
+    constexpr int kCap = 256;
+    std::vector<float> quads(size_t(kCap) * 8);
+    const int n = lpr_canvas_match_quads(b->canvas, page, utf, &o, matchIndex, quads.data(), kCap);
+    env->ReleaseStringUTFChars(query, utf);
+    jfloatArray out = env->NewFloatArray(jsize(n) * 8);
+    if (out && n > 0) env->SetFloatArrayRegion(out, 0, jsize(n) * 8, quads.data());
+    return out;
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetHighlight(JNIEnv* env, jobject, jlong h,
+                                                                                 jint page, jfloatArray quads) {
+    std::vector<float> v;
+    if (quads) {
+        const jsize n = env->GetArrayLength(quads);
+        v.resize(size_t(n));
+        if (n > 0) env->GetFloatArrayRegion(quads, 0, n, v.data());
+    }
+    lpr_canvas_set_highlight(bridge(h)->canvas, page, v.empty() ? nullptr : v.data(), int(v.size() / 8));
+}
+
+JNIEXPORT jstring JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeFingerprint(JNIEnv* env, jobject, jlong h) {
+    char fp[65];
+    fp[0] = 0;
+    if (lpr_canvas_fingerprint(bridge(h)->canvas, fp) != LPR_OK) fp[0] = 0;
+    return env->NewStringUTF(fp);
+}
+
+// page, x, y, zoom.
+JNIEXPORT jfloatArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeViewPos(JNIEnv* env, jobject, jlong h) {
+    int page = 0;
+    float x = 0, y = 0, zoom = 1;
+    lpr_canvas_view_pos(bridge(h)->canvas, &page, &x, &y, &zoom);
+    const jfloat v[4] = {jfloat(page), x, y, zoom};
+    jfloatArray out = env->NewFloatArray(4);
+    if (out) env->SetFloatArrayRegion(out, 0, 4, v);
+    return out;
+}
+
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetPos(JNIEnv*, jobject, jlong h, jint page, jfloat x,
+                                                                          jfloat y, jfloat zoom) {
+    lpr_canvas_set_pos(bridge(h)->canvas, page, x, y, zoom);
+}
+
+JNIEXPORT jstring JNICALL Java_com_laminapdf_reader_NativeCanvas_nativePageLabel(JNIEnv* env, jobject, jlong h,
+                                                                                 jint page) {
+    char buf[128];
+    buf[0] = 0;
+    const size_t n = lpr_canvas_page_label(bridge(h)->canvas, page, buf, sizeof buf);
+    return env->NewStringUTF(n > 0 ? buf : "");
+}
+
+// [width, height, pixels...] with ARGB pixels; empty on failure.
+JNIEXPORT jintArray JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeThumbnail(JNIEnv* env, jobject, jlong h,
+                                                                                   jint page, jint maxWidth) {
+    int w = 0, hh = 0;
+    lpr_canvas_page_thumbnail(bridge(h)->canvas, page, maxWidth, &w, &hh, nullptr);
+    if (w <= 0 || hh <= 0) return env->NewIntArray(0);
+    std::vector<uint32_t> px(size_t(w) * size_t(hh));
+    if (lpr_canvas_page_thumbnail(bridge(h)->canvas, page, maxWidth, &w, &hh, px.data()) != LPR_OK)
+        return env->NewIntArray(0);
+    std::vector<jint> out(px.size() + 2);
+    out[0] = w;
+    out[1] = hh;
+    for (size_t i = 0; i < px.size(); ++i) {
+        // Native RGBA bytes (Android): r, g, b, a in memory; ARGB int for Bitmap.
+        const uint32_t v = px[i];
+        const uint32_t r = v & 0xFFu, g = (v >> 8) & 0xFFu, b = (v >> 16) & 0xFFu, a = (v >> 24) & 0xFFu;
+        out[2 + i] = jint((a << 24) | (r << 16) | (g << 8) | b);
+    }
+    jintArray arr = env->NewIntArray(jsize(out.size()));
+    if (arr) env->SetIntArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeStats(JNIEnv* env, jobject, jlong h,
                                                                           jfloatArray out) {
     lpr_canvas_stats s;
@@ -301,7 +442,7 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeStats(JNIEnv
                         float(s.level),
                         float(s.presents),
                         float(s.full_refreshes),
-                        s.settle_ms_last};
+                        s.settle_ms_last,
                         float(s.pages_indexed),
                         float(s.load_percent),
                         float(s.tiles_from_disk)};

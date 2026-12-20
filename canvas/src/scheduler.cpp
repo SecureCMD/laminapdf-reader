@@ -52,7 +52,7 @@ Scheduler::~Scheduler() {
     for (std::thread& t : threads_) t.join();
 }
 
-void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages) {
+void Scheduler::setDocument(lp_document* doc, std::shared_ptr<const std::vector<PageSpec>> pages, bool keep_tiles) {
     char fp[65] = {};
     if (doc && lp_document_fingerprint(doc, fp) != LP_OK) fp[0] = 0;
     std::unique_lock<std::mutex> lock(m_);
@@ -60,25 +60,45 @@ void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages) {
     queue_.clear();
     queueHead_ = 0;
     idle_.wait(lock, [this] { return inFlight_.empty(); });
-    done_.clear();
-    completed_.clear();
-    completedBytes_ = 0;
     std::map<int, CachedPage> oldPages;
-    oldPages.swap(pageCache_);  // closed below, after the lock is released
+    if (!keep_tiles) {
+        done_.clear();
+        completed_.clear();
+        completedBytes_ = 0;
+        oldPages.swap(pageCache_);  // closed below, after the lock is released
+        pageCacheBytes_ = 0;
+        prefetchPage_ = -1;
+        rendered_ = 0;
+        renderMicros_ = 0;
         tilesFromDisk_ = 0;
+    }
     lock.unlock();
     oldPages.clear();
     lock.lock();
     doc_ = doc;
     docId_ = doc ? fp : "";
     pages_ = std::move(pages);
-    rendered_ = 0;
-    renderMicros_ = 0;
+}
+
+void Scheduler::setCancel(lp_cancel* cancel) {
+    std::lock_guard<std::mutex> lock(m_);
+    cancel_ = cancel;
 }
 
 void Scheduler::setProgress(std::function<void(int64_t, int64_t)> progress) {
     std::lock_guard<std::mutex> lock(m_);
     progress_ = std::move(progress);
+}
+
+void Scheduler::setPageCacheBudget(int64_t bytes) {
+    std::lock_guard<std::mutex> lock(m_);
+    pageBudgetBytes_ = bytes;
+}
+
+void Scheduler::setPrefetchHint(int direction, int page) {
+    std::lock_guard<std::mutex> lock(m_);
+    (void)direction;
+    prefetchPage_ = page;
 }
 
 void Scheduler::submit(const std::vector<TileKey>& wanted) {
@@ -135,6 +155,7 @@ void Scheduler::trim(const std::vector<TileKey>& keep, const std::unordered_set<
             if (keepPages.count(it->first)) {
                 ++it;
             } else {
+                pageCacheBytes_ -= it->second.bytes;
                 closed.insert(*it);
                 it = pageCache_.erase(it);
             }
@@ -173,21 +194,28 @@ int Scheduler::pagesLoaded() const {
     return int(pageCache_.size());
 }
 
-std::shared_ptr<Scheduler::PageSlot> Scheduler::slotFor(int index, std::shared_ptr<PageSlot>& evicted) {
+std::shared_ptr<Scheduler::PageSlot> Scheduler::slotFor(int index,
+                                                       std::vector<std::shared_ptr<PageSlot>>& evicted) {
     auto it = pageCache_.find(index);
     if (it != pageCache_.end()) {
         it->second.lastUse = ++useClock_;
         return it->second.slot;
     }
-    if (pageCache_.size() >= kPagesKept) {
-        auto oldest = std::min_element(pageCache_.begin(), pageCache_.end(), [](const auto& a, const auto& b) {
-            return a.second.lastUse < b.second.lastUse;
-        });
-        evicted = std::move(oldest->second.slot);  // closing a page takes time: not under the lock
+    // Over the byte budget: evict the least recently used pages that are not the current one or its
+    // neighbours (closing a page takes time: done outside the lock).
+    while (pageBudgetBytes_ >= 0 && pageCacheBytes_ > pageBudgetBytes_) {
+        auto oldest = pageCache_.end();
+        for (auto it2 = pageCache_.begin(); it2 != pageCache_.end(); ++it2) {
+            if (pinned(it2->first)) continue;
+            if (oldest == pageCache_.end() || it2->second.lastUse < oldest->second.lastUse) oldest = it2;
+        }
+        if (oldest == pageCache_.end()) break;
+        pageCacheBytes_ -= oldest->second.bytes;
+        evicted.push_back(std::move(oldest->second.slot));
         pageCache_.erase(oldest);
     }
     auto slot = std::make_shared<PageSlot>();
-    pageCache_[index] = {slot, ++useClock_};
+    pageCache_[index] = {slot, ++useClock_, 0};
     return slot;
 }
 
@@ -210,7 +238,11 @@ void Scheduler::worker() {
             generation = generation_;
         }
         ++rendering_;
-        render(key, generation);
+        try {
+            render(key, generation);
+        } catch (...) {
+            // An allocation failed (very low memory): skip this tile; the next submit asks again.
+        }
         --rendering_;
         bool notify = false;
         {
@@ -237,32 +269,29 @@ uint64_t Scheduler::cacheKey(const TileKey& key) const {
 
 void Scheduler::render(const TileKey& key, uint64_t generation) {
     const auto start = std::chrono::steady_clock::now();
-    std::shared_ptr<PageSlot> slot, evicted;
+    std::shared_ptr<PageSlot> slot;
+    std::vector<std::shared_ptr<PageSlot>> evicted;
     lp_document* doc;
+    lp_cancel* cancel;
     PageSpec spec;
     std::string docId;
     std::function<void(int64_t, int64_t)> progress;
     {
         std::lock_guard<std::mutex> lock(m_);
-        if (generation != generation_ || !doc_ || key.page < 0 || size_t(key.page) >= pages_.size()) return;
+        if (generation != generation_ || !doc_ || !pages_ || key.page < 0 || size_t(key.page) >= pages_->size()) return;
         slot = slotFor(key.page, evicted);
         doc = doc_;
-        spec = pages_[size_t(key.page)];
+        cancel = cancel_;
         progress = progress_;
         docId = docId_;
         spec = (*pages_)[size_t(key.page)];
     }
-    evicted.reset();
-            if (lp_page_load(doc, key.page, &lo, &slot->page) != LP_OK) slot->failed = true;
-            if (progress) {
-                lo.progress = progressTrampoline;
-                lo.progress_user = &progress;
-            }
+    evicted.clear();
 
     const PageGrid grid = pageGrid(spec.box, spec.width, spec.height, key.level, tileSize_);
     RenderedTile out;
     out.key = key;
-    canvas::tileSize(grid, key.tx, key.ty, tileSize_, &out.width, &out.height);
+    canvas::tileBitmapSize(grid, key.tx, key.ty, tileSize_, &out.width, &out.height);
     if (out.width <= 0 || out.height <= 0) return;
     out.pixels.assign(size_t(out.width) * size_t(out.height) * 4, 0xFF);  // white, as the background
     const uint64_t ck = cacheKey(key);
@@ -305,6 +334,11 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
     {
         std::lock_guard<std::mutex> lock(m_);
         if (generation != generation_) return;
+        auto cached = pageCache_.find(key.page);
+        if (cached != pageCache_.end() && cached->second.slot == slot) {
+            cached->second.bytes += int64_t(out.pixels.size());
+            pageCacheBytes_ += int64_t(out.pixels.size());
+        }
         done_.insert(key);
         completedBytes_ += out.pixels.size();
         completed_.push_back(std::move(out));

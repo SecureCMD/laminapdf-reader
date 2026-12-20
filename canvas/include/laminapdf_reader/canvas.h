@@ -39,6 +39,7 @@ typedef struct lpr_canvas_options {
     int threads;              /* render workers, below normal priority; 0 = max(cores - 2, min(3, cores - 1)) */
     int tile_size;            /* tile edge in pixels; 0 = 512                                             */
     int64_t cache_bytes;      /* GPU memory for tiles; 0 = 192 MiB                                        */
+    int64_t page_cache_bytes; /* memory for cached pages; 0 = 64 MiB                                      */
     float density;            /* device pixels per density-independent pixel (1 dp = 1/160 in); 0 = 1     */
     void (*wake)(void* user); /* asks the shell for a frame; any thread                               */
     void* wake_user;
@@ -127,6 +128,51 @@ void lpr_canvas_refresh(lpr_canvas* canvas, int full);
    off screen go at the next frame. May wait for a tile render to finish: not from the UI thread. */
 void lpr_canvas_trim(lpr_canvas* canvas, int level);
 
+/* ---- remembered view state and thumbnails (any thread) -------------------------------------------- */
+
+/* Identity of the open document's bytes: 64 hexadecimal digits and a NUL (for remembered view state). */
+lpr_status lpr_canvas_fingerprint(lpr_canvas* canvas, char out[65]);
+/* The view: the page read (0-based), its top-left document point and the zoom (device px per point). */
+lpr_status lpr_canvas_view_pos(lpr_canvas* canvas, int* page, float* x, float* y, float* zoom);
+/* Restores a view: paged, the page; continuous, the document point and zoom (clamped to the layout). */
+lpr_status lpr_canvas_set_pos(lpr_canvas* canvas, int page, float x, float y, float zoom);
+/* The page's label ("iv", "A-3"); returns its length and writes a NUL-terminated string (0 when none). */
+size_t lpr_canvas_page_label(lpr_canvas* canvas, int index, char* buf, size_t cap);
+/* Renders page into rgba (w * h ARGB-compatible native pixels) at max_width px wide; with rgba NULL
+   only w and h are returned. */
+lpr_status lpr_canvas_page_thumbnail(lpr_canvas* canvas, int page, int max_width, int* w, int* h, uint32_t* rgba);
+
+/* ---- search and highlight (any thread except highlight state) ------------------------------------- */
+
+/* The engine's cancel token (same type as in laminapdf.h). */
+typedef struct lp_cancel lp_cancel;
+
+typedef struct lpr_search_options {
+    uint32_t size;
+    int match_case;       /* default 0                                                                    */
+    int match_diacritics; /* default 0: "e" also finds "é"                                                */
+    int whole_word;       /* default 0                                                                    */
+} lpr_search_options;
+
+void lpr_search_options_init(lpr_search_options* options);
+
+/* Called for each match, on the search thread. Return nonzero to stop the search. */
+typedef int (*lpr_search_callback)(void* user, int page, int match_index, int match_count, const char* snippet,
+                                   int match_offset, int match_length);
+
+/* Searches pages first .. last (inclusive; last < 0: to the end) on a worker thread and returns at once;
+   matches arrive through callback with a snippet and the match range in it (bytes). A search already
+   running on this canvas is cancelled first. cancel (optional, caller's) stops the search. */
+lpr_status lpr_canvas_search(lpr_canvas* canvas, const char* query, const lpr_search_options* options, int first,
+                             int last, lpr_search_callback callback, void* user, lp_cancel* cancel);
+/* Quads covering the match at character match_index of the page text (as given by the search callback) for
+   query on page, normalised to the displayed page: x and y in 0..1 from its top left, 8 floats per quad
+   (x0,y0 ... x3,y3). Returns the quads written. */
+int lpr_canvas_match_quads(lpr_canvas* canvas, int page, const char* query, const lpr_search_options* options,
+                           int match_index, float* quads, int cap);
+/* Highlight quads for page (normalised as above, 8 floats per quad); count 0 clears it. */
+void lpr_canvas_set_highlight(lpr_canvas* canvas, int page, const float* quads, int count);
+
 /* ---- compositor thread ---------------------------------------------------------------------------- */
 
 /* With the OpenGL ES 3 context current: creates the GPU resources. */
@@ -182,6 +228,7 @@ typedef struct lpr_canvas_stats {
     int presents;           /* frames presented since the document opened                               */
     int full_refreshes;     /* of which full refreshes (e-paper)                                        */
     float settle_ms_last;   /* e-paper: from the end of input to the final frame, last time             */
+    int pages_indexed;      /* pages whose box has been read; page count is final when equal             */
     int load_percent;       /* progress of the current page load, 0..100 (0 when none)                  */
     int tiles_from_disk;    /* tiles read from the disk cache in the current document                   */
 } lpr_canvas_stats;

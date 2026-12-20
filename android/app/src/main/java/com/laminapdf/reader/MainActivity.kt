@@ -33,7 +33,15 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -76,6 +84,9 @@ class MainActivity : ComponentActivity() {
     /** The open document's canvas, for memory pressure. */
     var trimMemory: ((Int) -> Unit)? = null
 
+    /** Set by the viewer while it is shown: saves the reading position on pause. */
+    var savePosition: (() -> Unit)? = null
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // Hidden or running low: keep a small cache. In the background list or critical: free everything.
@@ -90,6 +101,11 @@ class MainActivity : ComponentActivity() {
     override fun onLowMemory() {
         super.onLowMemory()
         trimMemory?.invoke(2)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        savePosition?.invoke()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -161,7 +177,6 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     val context = LocalContext.current
     val activity = context as? MainActivity
     val density = context.resources.displayMetrics.density
-    val canvas = remember { NativeCanvas(density, tileCacheBytes(context)) }
     val canvas = remember {
         NativeCanvas(density, tileCacheBytes(context), pageCacheBytes(context), File(context.cacheDir, "tiles").absolutePath)
     }
@@ -170,6 +185,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     var view by remember { mutableStateOf<CanvasView?>(null) }
     var page by remember { mutableIntStateOf(0) }
     var pageCount by remember { mutableIntStateOf(0) }
+    var pagesIndexed by remember { mutableIntStateOf(0) }
     var contentShown by remember { mutableStateOf(false) }
     var loadPercent by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
@@ -181,6 +197,14 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     val tree = remember(outline) { OutlineTree(outline.items) }
     var contents by remember { mutableStateOf(false) }
     var section by remember { mutableIntStateOf(-1) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val hits = remember { mutableStateListOf<SearchHit>() }
+    var nextSearchPage by remember { mutableIntStateOf(0) }
+    var hitIndex by remember { mutableIntStateOf(-1) }
+    var fingerprint by remember { mutableStateOf("") }
+    var goToOpen by remember { mutableStateOf(false) }
+    val thumbnails = remember { PageThumbnails(canvas) }
     val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
 
     // Display settings go to the canvas whenever they change.
@@ -201,10 +225,18 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     LaunchedEffect(uri) {
         // Opening reads the file: off the main thread.
         status = withContext(Dispatchers.IO) { openDescriptor(context, uri)?.use { pfd -> canvas.open(pfd.fd) } ?: -1 }
+        if (status == NativeCanvas.STATUS_OK) fingerprint = withContext(Dispatchers.IO) { canvas.fingerprint() }
         pageCount = canvas.pageCount
         page = canvas.currentPage
-        if (status == NativeCanvas.STATUS_OK) outline = withContext(Dispatchers.IO) { canvas.outline() }
         android.util.Log.i("LaminaReader", "open $uri: status $status, $pageCount pages, e-paper $epaper")
+    }
+    fun saveView() {
+        if (fingerprint.isEmpty() || status != NativeCanvas.STATUS_OK || pageCount <= 0) return
+        val pos = canvas.viewPos()
+        if (pos.size < 4) return
+        val p = pos[0].toInt()
+        if (p !in 0 until pageCount) return
+        settings.savePos(fingerprint, p, pos[1], pos[2], pos[3], epaper && settings.paged)
     }
     // A large page can take a long time to load and render: the canvas presents blank frames meanwhile,
     // so wait for a presented frame with a tile on the GPU (tiles_cached, presents) before hiding the
@@ -222,6 +254,90 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
             delay(200)
         }
     }
+    // A document whose page tree is read in the background: poll how many pages are indexed, then
+    // restore the remembered view and read the outline (it needs the full page tree).
+    LaunchedEffect(pageCount, status, fingerprint) {
+        if (status != NativeCanvas.STATUS_OK) return@LaunchedEffect
+        val s = FloatArray(NativeCanvas.STATS_SIZE)
+        while (true) {
+            canvas.stats(s)
+            pagesIndexed = s[19].toInt()
+            val actual = canvas.pageCount
+            if (actual != pageCount) {
+                pageCount = actual  // indexing stopped early: the layout has fewer pages
+                return@LaunchedEffect
+            }
+            if (pagesIndexed >= pageCount) break
+            delay(500)
+        }
+        while (view == null) delay(50)
+        if (fingerprint.isNotEmpty()) {
+            settings.savedPos(fingerprint)?.let { pos ->
+                if (pageCount > 0) {
+                    val target = pos.page.coerceIn(0, pageCount - 1)  // a partial index may be shorter
+                    canvas.setPaged(pos.paged)
+                    canvas.setPos(target, pos.x, pos.y, pos.zoom)
+                    page = canvas.currentPage
+                }
+            }
+        }
+        outline = withContext(Dispatchers.IO) { canvas.outline() }
+    }
+    // Remember the view a moment after the page changes.
+    LaunchedEffect(page, fingerprint, pagesIndexed) {
+        if (fingerprint.isEmpty() || status != NativeCanvas.STATUS_OK || pageCount <= 0 || pagesIndexed < pageCount) return@LaunchedEffect
+        delay(500)
+        saveView()
+    }
+    fun clearSearchState() {
+        canvas.cancelSearch()
+        hits.clear()
+        hitIndex = -1
+        nextSearchPage = 0
+        canvas.setHighlight(-1, FloatArray(0))
+    }
+    fun startSearchWindow(fromPage: Int) {
+        if (query.isBlank() || pageCount <= 0) return
+        val first = fromPage.coerceAtLeast(0)
+        if (first >= pageCount) {
+            nextSearchPage = pageCount
+            return
+        }
+        val last = minOf(pageCount - 1, first + 499)
+        nextSearchPage = last + 1
+        canvas.search(query, 0, first, last)
+    }
+    fun closeSearch() {
+        searchOpen = false
+        clearSearchState()
+        if (epaper) canvas.refresh(full = true)
+    }
+    fun openHit(i: Int) {
+        if (i < 0 || i >= hits.size) return
+        val h = hits[i]
+        hitIndex = i
+        val quads = canvas.matchQuads(h.page, query, 0, h.matchIndex)
+        if (quads.isNotEmpty()) {
+            canvas.setHighlight(h.page, quads)
+            var ys = 0f
+            for (k in 0 until 4) ys += quads[k * 2 + 1]
+            canvas.goTo(h.page, (ys / 4f).coerceIn(0f, 0.95f))
+        } else {
+            canvas.setHighlight(h.page, FloatArray(0))
+            canvas.goTo(h.page, 0f)
+        }
+        if (epaper) {
+            searchOpen = false
+            canvas.refresh(full = true)
+        }
+    }
+    LaunchedEffect(searchOpen, query) {
+        if (!searchOpen) return@LaunchedEffect
+        clearSearchState()
+        if (query.isBlank()) return@LaunchedEffect
+        delay(250)  // debounce while typing
+        startSearchWindow(0)
+    }
     LaunchedEffect(outline, contents) {
         while (contents && outline.items.isNotEmpty()) {
             section = withContext(Dispatchers.Default) { canvas.currentSection(outline) }
@@ -235,10 +351,21 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     DisposableEffect(Unit) {
         canvas.onPage = { page = it }
         canvas.onMenu = { if (epaper) menu = !menu }
+        canvas.onMatch = { p, matchIndex, matchCount, snippet, offset, length ->
+            if (hits.size >= 500) canvas.cancelSearch()
+            else hits.add(SearchHit(p, matchIndex, matchCount, snippet, offset, length))
+        }
         activity?.trimMemory = { canvas.trim(it) }
+        activity?.savePosition = { saveView() }
         onDispose {
+            saveView()
+            thumbnails.close()
+            canvas.onMatch = null
+            canvas.cancelSearch()
+            canvas.setHighlight(-1, FloatArray(0))
             activity?.keyTurn = null
             activity?.trimMemory = null
+            activity?.savePosition = null
             // Stop the render thread before the canvas goes.
             view?.release()
             view?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
@@ -291,6 +418,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     }
     BackHandler {
         when {
+            searchOpen -> closeSearch()
             epaperSettings -> { epaperSettings = false; canvas.refresh(full = true) }
             contents && (epaper || !wide) -> { contents = false; if (epaper) canvas.refresh(full = true) }
             menu -> closeMenu()
@@ -304,10 +432,20 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 title = title,
                 onBack = onClose,
                 onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
+                onSearch = { if (searchOpen) closeSearch() else searchOpen = true },
+                page = page,
+                pageCount = pageCount,
+                onGoTo = { goToOpen = true },
             )
         }
         Row(Modifier.weight(1f)) {
-            if (!epaper && wide && contents) ContentsSheet(tree, section, ::pick)
+            if (!epaper && wide && contents) {
+                ContentsSheet(
+                    tree, section, ::pick,
+                    thumbnails = thumbnails, pageCount = pageCount,
+                    onPickPage = { p -> canvas.goToPage(p); page = canvas.currentPage },
+                )
+            }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AndroidView(factory = { ctx -> CanvasView(ctx, canvas).also { view = it } }, modifier = Modifier.fillMaxSize())
                 if (!epaper && !wide && contents) {
@@ -316,7 +454,11 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                         Modifier.fillMaxSize().background(Color(0x52000000))
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { contents = false },
                     )
-                    ContentsSheet(tree, section, ::pick)
+                    ContentsSheet(
+                        tree, section, ::pick,
+                        thumbnails = thumbnails, pageCount = pageCount,
+                        onPickPage = { p -> canvas.goToPage(p); page = canvas.currentPage; contents = false },
+                    )
                 }
                 when (status) {
                     null, NativeCanvas.STATUS_OK -> {}
@@ -342,6 +484,15 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 if (epaper && settings.showPageNumber && pageCount > 0 && !menu) {
                     EpaperPageNumber(page, pageCount, Modifier.align(Alignment.BottomEnd))
                 }
+                if (!epaper && pageCount > 1 && pagesIndexed < pageCount) {
+                    Text(
+                        stringResource(R.string.indexing_pages, pagesIndexed, pageCount),
+                        Modifier.align(Alignment.BottomStart).safeDrawingPadding().padding(8.dp)
+                            .background(Color(0xCC000000)).padding(horizontal = 10.dp, vertical = 6.dp),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                    )
+                }
                 if (epaper && menu) {
                     EpaperMenu(
                         title = title,
@@ -356,6 +507,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                         onRefresh = { canvas.refresh(full = true) },
                         onSettings = { epaperSettings = true },
                         onContents = if (outline.items.isNotEmpty()) ({ contents = true }) else null,
+                        onSearch = { closeMenu(); searchOpen = true },
                     )
                 }
                 if (BuildConfig.DEBUG && !menu && !contents) {
@@ -370,14 +522,50 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 if (epaperSettings) {
                     EpaperSettings(settings, onClose = { epaperSettings = false; menu = false; canvas.refresh(full = true) })
                 }
+                if (goToOpen) {
+                    GoToPageDialog(
+                        canvas = canvas,
+                        pageCount = pageCount,
+                        onGo = { p ->
+                            canvas.goToPage(p)
+                            page = canvas.currentPage
+                            goToOpen = false
+                        },
+                        onClose = { goToOpen = false },
+                    )
+                }
+                if (searchOpen) {
+                    SearchPanel(
+                        query = query,
+                        onQueryChange = { query = it },
+                        hits = hits,
+                        current = hitIndex,
+                        hasMore = nextSearchPage < pageCount,
+                        onMore = { startSearchWindow(nextSearchPage) },
+                        onPick = ::openHit,
+                        onPrev = { if (hits.isNotEmpty()) openHit(if (hitIndex > 0) hitIndex - 1 else hits.size - 1) },
+                        onNext = { if (hits.isNotEmpty()) openHit(if (hitIndex + 1 < hits.size) hitIndex + 1 else 0) },
+                        onClose = ::closeSearch,
+                        modifier = Modifier.align(Alignment.TopStart).fillMaxHeight()
+                            .width(if (wide) 380.dp else 320.dp),
+                    )
+                }
             }
         }
     }
 }
 
-/** Top app bar: back to the library, the title, and the contents button when the document has an outline. */
+/** Top app bar: back to the library, the title, the page indicator, the search and contents buttons. */
 @Composable
-private fun ViewerTopBar(title: String, onBack: () -> Unit, onContents: (() -> Unit)?) {
+private fun ViewerTopBar(
+    title: String,
+    onBack: () -> Unit,
+    onContents: (() -> Unit)?,
+    onSearch: (() -> Unit)? = null,
+    page: Int = 0,
+    pageCount: Int = 0,
+    onGoTo: (() -> Unit)? = null,
+) {
     Row(
         Modifier.fillMaxWidth().background(Color.White).statusBarsPadding().height(56.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -391,8 +579,195 @@ private fun ViewerTopBar(title: String, onBack: () -> Unit, onContents: (() -> U
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (onGoTo != null && pageCount > 0) {
+            TextButton(onClick = onGoTo) { Text("${page + 1} / $pageCount", fontSize = 14.sp) }
+        }
+        if (onSearch != null) TextButton(onClick = onSearch) { Text(stringResource(R.string.search), fontSize = 16.sp) }
         if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
     }
+}
+
+/** Go-to-page dialog with a numeric field and the page's label when it has one. */
+@Composable
+private fun GoToPageDialog(
+    canvas: NativeCanvas,
+    pageCount: Int,
+    onGo: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    var label by remember { mutableStateOf("") }
+    val n = text.toIntOrNull()
+    LaunchedEffect(n, pageCount) {
+        label = if (n != null && n in 1..pageCount) withContext(Dispatchers.IO) { canvas.pageLabel(n - 1) } else ""
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color(0x52000000))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClose() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(300.dp).background(Color.White).padding(16.dp)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        ) {
+            Text(stringResource(R.string.go_to_page), fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.filter { c -> c.isDigit() }.take(9) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                placeholder = { Text("1 – $pageCount", fontSize = 13.sp) },
+            )
+            if (label.isNotEmpty()) {
+                Text(stringResource(R.string.page_label, label), fontSize = 13.sp, color = Color(0xFF5B6470))
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onClose) { Text(stringResource(R.string.close)) }
+                TextButton(
+                    onClick = { n?.let { if (it in 1..pageCount) onGo(it - 1) } },
+                    enabled = n != null && n in 1..pageCount,
+                ) { Text(stringResource(R.string.go)) }
+            }
+        }
+    }
+}
+
+/** Thumbnails rendered on a dedicated thread and cached up to 16 MiB; visible items only. */
+class PageThumbnails(private val canvas: NativeCanvas) {
+    private val cache = object : android.util.LruCache<Int, android.graphics.Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: Int, value: android.graphics.Bitmap): Int = value.byteCount
+    }
+    private val loading = java.util.Collections.synchronizedSet(HashSet<Int>())
+    private val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    var version by mutableIntStateOf(0)
+        private set
+
+    /** The page's thumbnail 128 px wide, or null while it renders (it renders lazily, once). */
+    fun get(page: Int): android.graphics.Bitmap? {
+        cache.get(page)?.let { return it }
+        if (!loading.add(page)) return null
+        try {
+            executor.execute {
+                val arr = canvas.thumbnail(page, 128)
+                if (arr.size >= 2) {
+                    val w = arr[0]
+                    val h = arr[1]
+                    if (w > 0 && h > 0 && arr.size >= 2 + w * h) {
+                        val px = IntArray(w * h) { arr[2 + it] }
+                        val bmp = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                        cache.put(page, bmp)
+                    }
+                }
+                loading.remove(page)
+                mainHandler.post { version++ }
+            }
+        } catch (_: Exception) {
+            loading.remove(page)
+        }
+        return null
+    }
+
+    fun close() {
+        executor.shutdownNow()
+        cache.evictAll()
+    }
+}
+
+private data class SearchHit(
+    val page: Int,
+    val matchIndex: Int,
+    val matchCount: Int,
+    val snippet: String,
+    val offset: Int,
+    val length: Int,
+)
+
+/** Search field, result list and match navigation. */
+@Composable
+private fun SearchPanel(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    hits: List<SearchHit>,
+    current: Int,
+    hasMore: Boolean,
+    onMore: () -> Unit,
+    onPick: (Int) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.background(Color.White).padding(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.search_hint), fontSize = 14.sp) },
+            )
+            TextButton(onClick = onClose) { Text(stringResource(R.string.close)) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onPrev, enabled = hits.isNotEmpty()) { Text(stringResource(R.string.previous)) }
+            TextButton(onClick = onNext, enabled = hits.isNotEmpty()) { Text(stringResource(R.string.next)) }
+            Text(
+                if (current >= 0) "${current + 1} / ${hits.size}" else "${hits.size}",
+                Modifier.weight(1f).padding(horizontal = 4.dp),
+                fontSize = 13.sp,
+            )
+            if (hasMore) TextButton(onClick = onMore) { Text(stringResource(R.string.search_more)) }
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            itemsIndexed(hits) { i, hit ->
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(if (i == current) Color(0xFFE6EEFC) else Color.White)
+                        .clickable { onPick(i) }
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                ) {
+                    Text("p. ${hit.page + 1}", fontSize = 11.sp, color = Color(0xFF5B6470))
+                    HighlightedSnippet(hit.snippet, hit.offset, hit.length)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HighlightedSnippet(snippet: String, offset: Int, length: Int) {
+    val annotated = remember(snippet, offset, length) {
+        val start = utf8CharIndex(snippet, offset)
+        val end = maxOf(start, utf8CharIndex(snippet, offset + length))
+        buildAnnotatedString {
+            append(snippet.substring(0, start))
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color(0xFF1D5BD6))) {
+                append(snippet.substring(start, end))
+            }
+            append(snippet.substring(end))
+        }
+    }
+    Text(annotated, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+}
+
+/** String index of a UTF-8 byte offset in s. */
+private fun utf8CharIndex(s: String, byteIndex: Int): Int {
+    var bytes = 0
+    var i = 0
+    while (i < s.length && bytes < byteIndex) {
+        val c = s[i]
+        val pair = Character.isHighSurrogate(c) && i + 1 < s.length
+        val cp = if (pair) Character.toCodePoint(c, s[i + 1]) else c.code
+        bytes += when {
+            cp < 0x80 -> 1
+            cp < 0x800 -> 2
+            cp < 0x10000 -> 3
+            else -> 4
+        }
+        i += if (pair) 2 else 1
+    }
+    return i
 }
 
 @Composable
@@ -417,11 +792,12 @@ private fun DeveloperOverlay(canvas: NativeCanvas) {
                 appendLine("tiles %d  disk %d  %.0f MiB".format(s[5].toInt(), s[21].toInt(), s[6]))
                 appendLine("queue %d  busy %d  done %d".format(s[7].toInt(), s[8].toInt(), s[9].toInt()))
                 appendLine("render %.1f ms/tile  upload %.1f ms".format(s[10], s[11]))
-                appendLine("pages %d  zoom %.2f  level %d".format(s[12].toInt(), s[13], s[15].toInt()))
+                appendLine("pages %d  indexed %d  zoom %.2f  level %d".format(s[12].toInt(), s[19].toInt(), s[13], s[15].toInt()))
                 appendLine("page %d / %d".format(s[14].toInt() + 1, canvas.pageCount))
                 append("presents %d  full %d  settle %.0f ms".format(s[16].toInt(), s[17].toInt(), s[18]))
             }
-            if (BuildConfig.DEBUG && tick++ % 8 == 0) android.util.Log.i("LaminaReader", text.replace('\n', '|'))
+            if (BuildConfig.DEBUG && tick++ % 8 == 0)
+                android.util.Log.i("LaminaReader", "t$tick " + text.replace('\n', '|'))
             delay(250)
         }
     }
@@ -464,5 +840,13 @@ private fun tileCacheBytes(context: android.content.Context): Long {
     val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return 0
     val info = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
     val mib = if (am.isLowRamDevice || info.totalMem <= (9L shl 29)) 48L else 192L  // 4.5 GiB
+    return mib shl 20
+}
+
+/** Memory for cached rendered pages: the same threshold as the tile cache (32 MiB on the SHIELD). */
+private fun pageCacheBytes(context: android.content.Context): Long {
+    val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return 0
+    val info = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+    val mib = if (am.isLowRamDevice || info.totalMem <= (9L shl 29)) 32L else 64L  // 4.5 GiB
     return mib shl 20
 }
