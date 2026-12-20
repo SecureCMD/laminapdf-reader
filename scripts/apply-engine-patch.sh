@@ -1,17 +1,22 @@
 #!/bin/sh
-# Apply the local engine font-fallback patch to the external/laminapdf submodule.
-# Idempotent: exits 0 if the patch is already applied.
+# Apply the local engine patches to the external/laminapdf submodule, in order:
+#  1. font-fallback.patch: Android system font fallbacks for non-embedded fonts.
+#  2. segments-progress.patch: 2-point segment stroke fast path and page load progress callback.
+# Idempotent: exits 0 if every patch is already applied.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 sub="$root/external/laminapdf"
-patch="$root/patches/laminapdf-engine-font-fallback.patch"
 
-if git -C "$sub" apply --reverse --check "$patch" 2>/dev/null; then
-    echo "engine patch already applied"
-elif git -C "$sub" apply --check "$patch" 2>/dev/null; then
-    git -C "$sub" apply "$patch"
-    echo "engine patch applied"
-else
-    echo "engine patch does not apply cleanly (external/laminapdf changed?); refresh patches/laminapdf-engine-font-fallback.patch" >&2
-    exit 1
-fi
+for patch in "$root/patches/laminapdf-engine-font-fallback.patch" \
+             "$root/patches/laminapdf-engine-segments-progress.patch"; do
+    name=$(basename "$patch")
+    if git -C "$sub" apply --reverse --check "$patch" 2>/dev/null; then
+        echo "$name: already applied"
+    elif git -C "$sub" apply --check "$patch" 2>/dev/null; then
+        git -C "$sub" apply "$patch"
+        echo "$name: applied"
+    else
+        echo "$name: does not apply cleanly (external/laminapdf changed?); refresh patches/$name" >&2
+        exit 1
+    fi
+done

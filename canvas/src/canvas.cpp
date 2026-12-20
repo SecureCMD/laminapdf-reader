@@ -91,6 +91,7 @@ struct lpr_canvas {
     // it for a whole frame. Lock order: docMutex, then inputMutex.
     mutable std::mutex docMutex;
     uint64_t docGeneration = 0, drawnGeneration = 0;
+    std::atomic<int> loadPercent{0};  // progress of the page load in progress, 0..100
 
     // Camera, gestures and display settings: written on the UI thread, read on the compositor thread.
     std::mutex inputMutex;
@@ -144,6 +145,7 @@ void closeDocument(lpr_canvas* c) {
     if (c->doc) lp_document_close(c->doc);
     c->doc = nullptr;
     c->pages.clear();
+    c->loadPercent = 0;
 }
 
 lpr_status adopt(lpr_canvas* c, lp_document* doc) {
@@ -264,6 +266,7 @@ void publishStats(lpr_canvas* c, float frameMs) {
     s.presents = c->presents;
     s.full_refreshes = c->fullRefreshes;
     s.settle_ms_last = c->settleMsLast;
+    s.load_percent = c->loadPercent.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(c->statsMutex);
     c->published = s;
 }
@@ -531,6 +534,11 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
     void* user = c->options.wake_user;
     c->scheduler = std::make_unique<Scheduler>(c->options.threads, c->options.tile_size, [wake, user] {
         if (wake) wake(user);
+    });
+    c->scheduler->setProgress([c](int64_t done, int64_t total) {
+        if (total <= 0) return;
+        const int64_t pct = std::clamp<int64_t>(done * 100 / total, 0, 100);
+        c->loadPercent.store(int(pct), std::memory_order_relaxed);
     });
     // Touch slop and fling thresholds scale with the screen density.
     c->camera.flingMinSpeed *= c->options.density;

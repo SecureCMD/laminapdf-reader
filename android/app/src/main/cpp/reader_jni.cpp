@@ -296,6 +296,8 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeStats(JNIEnv
                         float(s.presents),
                         float(s.full_refreshes),
                         s.settle_ms_last};
+                        float(s.pages_indexed),
+                        float(s.load_percent)};
     const jsize n = jsize(sizeof v / sizeof v[0]);
     if (env->GetArrayLength(out) >= n) env->SetFloatArrayRegion(out, 0, n, v);
 }

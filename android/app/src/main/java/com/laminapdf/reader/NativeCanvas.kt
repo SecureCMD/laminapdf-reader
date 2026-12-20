@@ -155,6 +155,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         const val STATUS_OK = 0
         const val STATUS_PASSWORD = 4
         const val STATS_SIZE = 19
+        const val STATS_SIZE = 21
 
         const val DRAW_AGAIN = 1
         const val DRAW_PRESENT = 2

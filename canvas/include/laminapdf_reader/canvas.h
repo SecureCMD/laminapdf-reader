@@ -180,6 +180,7 @@ typedef struct lpr_canvas_stats {
     int presents;           /* frames presented since the document opened                               */
     int full_refreshes;     /* of which full refreshes (e-paper)                                        */
     float settle_ms_last;   /* e-paper: from the end of input to the final frame, last time             */
+    int load_percent;       /* progress of the current page load, 0..100 (0 when none)                  */
 } lpr_canvas_stats;
 
 void lpr_canvas_stats_init(lpr_canvas_stats* stats);

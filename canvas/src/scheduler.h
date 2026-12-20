@@ -47,6 +47,9 @@ public:
     // Replaces the document (nullptr: none). Waits for running renders; drops queued and finished tiles.
     // The scheduler does not own the document.
     void setDocument(lp_document* doc, std::vector<PageSpec> pages);
+    // Optional: progress of page loads, called on the worker thread (bytes of the current content stream
+    // consumed and its total).
+    void setProgress(std::function<void(int64_t, int64_t)> progress);
     // The tiles wanted now, most important first. Replaces what was queued; tiles being rendered or
     // finished are not queued again.
     void submit(const std::vector<TileKey>& wanted);
@@ -90,6 +93,7 @@ private:
     uint64_t generation_ = 0;
     lp_document* doc_ = nullptr;
     std::vector<PageSpec> pages_;
+    std::function<void(int64_t, int64_t)> progress_;
     std::vector<TileKey> queue_;  // most important first
     size_t queueHead_ = 0;
     std::unordered_set<TileKey, TileKeyHash> inFlight_, done_;

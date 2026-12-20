@@ -168,6 +168,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     var page by remember { mutableIntStateOf(0) }
     var pageCount by remember { mutableIntStateOf(0) }
     var contentShown by remember { mutableStateOf(false) }
+    var loadPercent by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var epaperSettings by remember { mutableStateOf(false) }
     val title = remember(uri) { displayName(context, uri) }
@@ -210,6 +211,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         val s = FloatArray(NativeCanvas.STATS_SIZE)
         while (true) {
             canvas.stats(s)
+            loadPercent = s[20].toInt()
             if (s[5] > 0f && s[16] > 0f) {
                 contentShown = true
                 break
@@ -327,7 +329,8 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                     ) {
                         if (!epaper) CircularProgressIndicator()
                         Text(
-                            stringResource(R.string.rendering_page, page + 1, pageCount),
+                            if (loadPercent > 0) stringResource(R.string.rendering_page_progress, page + 1, pageCount, loadPercent)
+                            else stringResource(R.string.rendering_page, page + 1, pageCount),
                             Modifier.padding(top = 12.dp),
                             color = Color(0xFF666666),
                         )

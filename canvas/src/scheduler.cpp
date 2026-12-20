@@ -18,6 +18,13 @@
 
 namespace lpr::canvas {
 
+namespace {
+void progressTrampoline(void* user, int64_t done, int64_t total) {
+    const auto* fn = static_cast<const std::function<void(int64_t, int64_t)>*>(user);
+    if (fn && *fn) (*fn)(done, total);
+}
+}  // namespace
+
 Scheduler::Scheduler(int threads, int tileSize, std::function<void()> wake)
     : tileSize_(tileSize), wake_(std::move(wake)) {
     threads = std::max(1, threads);
@@ -51,6 +58,11 @@ void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages) {
     pages_ = std::move(pages);
     rendered_ = 0;
     renderMicros_ = 0;
+}
+
+void Scheduler::setProgress(std::function<void(int64_t, int64_t)> progress) {
+    std::lock_guard<std::mutex> lock(m_);
+    progress_ = std::move(progress);
 }
 
 void Scheduler::submit(const std::vector<TileKey>& wanted) {
@@ -199,12 +211,14 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
     std::shared_ptr<PageSlot> slot, evicted;
     lp_document* doc;
     PageSpec spec;
+    std::function<void(int64_t, int64_t)> progress;
     {
         std::lock_guard<std::mutex> lock(m_);
         if (generation != generation_ || !doc_ || key.page < 0 || size_t(key.page) >= pages_.size()) return;
         slot = slotFor(key.page, evicted);
         doc = doc_;
         spec = pages_[size_t(key.page)];
+        progress = progress_;
     }
     evicted.reset();
     lp_page* page;
@@ -214,6 +228,10 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
             lp_load_options lo;
             lp_load_options_init(&lo);
             if (lp_page_load(doc, key.page, &lo, &slot->page) != LP_OK) slot->failed = true;
+            if (progress) {
+                lo.progress = progressTrampoline;
+                lo.progress_user = &progress;
+            }
         }
         page = slot->page;
     }
