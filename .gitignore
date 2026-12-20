@@ -39,3 +39,13 @@ CMakeUserPresets.json
 .externalNativeBuild/
 DerivedData/
 *.xcarchive
+
+# Local downloads and built packages (upstream APKs, archives)
+/downloads/
+*.apk
+*.aab
+*.apks
+*.idsig
+
+# Kotlin compiler caches (android/.gitignore covers android/.kotlin)
+.kotlin/
