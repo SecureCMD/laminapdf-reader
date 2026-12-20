@@ -33,6 +33,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -166,6 +167,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     var view by remember { mutableStateOf<CanvasView?>(null) }
     var page by remember { mutableIntStateOf(0) }
     var pageCount by remember { mutableIntStateOf(0) }
+    var contentShown by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var epaperSettings by remember { mutableStateOf(false) }
     val title = remember(uri) { displayName(context, uri) }
@@ -199,6 +201,21 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         page = canvas.currentPage
         if (status == NativeCanvas.STATUS_OK) outline = withContext(Dispatchers.IO) { canvas.outline() }
         android.util.Log.i("LaminaReader", "open $uri: status $status, $pageCount pages, e-paper $epaper")
+    }
+    // A large page can take a long time to load and render: the canvas presents blank frames meanwhile,
+    // so wait for a presented frame with a tile on the GPU (tiles_cached, presents) before hiding the
+    // placeholder. pageCount is known as soon as the document is adopted, so it shows up right away.
+    LaunchedEffect(status, pageCount) {
+        if (status != NativeCanvas.STATUS_OK || pageCount <= 0 || contentShown) return@LaunchedEffect
+        val s = FloatArray(NativeCanvas.STATS_SIZE)
+        while (true) {
+            canvas.stats(s)
+            if (s[5] > 0f && s[16] > 0f) {
+                contentShown = true
+                break
+            }
+            delay(200)
+        }
     }
     LaunchedEffect(outline, contents) {
         while (contents && outline.items.isNotEmpty()) {
@@ -300,6 +317,21 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                     null, NativeCanvas.STATUS_OK -> {}
                     NativeCanvas.STATUS_PASSWORD -> Message(stringResource(R.string.open_password))
                     else -> Message(stringResource(R.string.open_failed))
+                }
+                // No clickable modifier: touches must keep reaching the CanvasView underneath. No page
+                // frame either: it would mislead about the shape of a page that is not portrait A4.
+                if (status == NativeCanvas.STATUS_OK && pageCount > 0 && !contentShown) {
+                    Column(
+                        Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (!epaper) CircularProgressIndicator()
+                        Text(
+                            stringResource(R.string.rendering_page, page + 1, pageCount),
+                            Modifier.padding(top = 12.dp),
+                            color = Color(0xFF666666),
+                        )
+                    }
                 }
                 if (epaper && settings.showPageNumber && pageCount > 0 && !menu) {
                     EpaperPageNumber(page, pageCount, Modifier.align(Alignment.BottomEnd))
