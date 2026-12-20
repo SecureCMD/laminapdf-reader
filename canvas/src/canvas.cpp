@@ -506,9 +506,12 @@ void lpr_canvas_set_layout(lpr_canvas* c, const lpr_canvas_layout* l) {
             heights.push_back(s.height);
         }
         std::lock_guard<std::mutex> lock(c->inputMutex);
-        const int page = c->camera.page();
+        // Where reading is, within its page too: a point read just now (the place a document reopened at, before
+        // the layout it asks for applies) is kept, not only its page, which with spreads is the pair's first.
+        double y = 0;
+        const int page = c->camera.readingPoint(&y);
         c->layout.set(std::move(widths), std::move(heights), o);
-        if (c->layout.count() > 0) c->camera.relayout(page);
+        if (c->layout.count() > 0) c->camera.relayout(page, y);
         c->refreshWanted = true;
         c->viewLayoutDirty = true;
     }
@@ -2239,6 +2242,9 @@ int lpr_canvas_stylus(lpr_canvas* c, lpr_stylus_phase phase, float x, float y, f
                       int64_t timeNs) {
     (void)timeNs;
     if (!c) return 0;
+    // A sample that is not a point is dropped (a stroke's end still ends it, where the last sample was).
+    const bool point = std::isfinite(x) && std::isfinite(y);
+    if (!std::isfinite(pressure)) pressure = -1;
     // Erasing and the end of a stroke edit the document: docMutex first (lock order), only then.
     bool erasing;
     {
@@ -2258,7 +2264,7 @@ int lpr_canvas_stylus(lpr_canvas* c, lpr_stylus_phase phase, float x, float y, f
         if (phase == LPR_STYLUS_DOWN) {
             live = InkLive{};
             double px, py;
-            const int page = pageUnder(c, x, y, &px, &py);
+            const int page = point ? pageUnder(c, x, y, &px, &py) : -1;
             if (page < 0) return 1;
             live.active = true;
             live.erasing = erasing;
@@ -2269,6 +2275,14 @@ int lpr_canvas_stylus(lpr_canvas* c, lpr_stylus_phase phase, float x, float y, f
             live.stroke.style.width = float(c->inkStyle.width * unitsPerLayout(c, page));  // page units from now
         }
         if (!live.active) return 1;
+        if (!point) {
+            if (phase == LPR_STYLUS_MOVE) return 1;
+            if (live.erasing) {
+                live = InkLive{};
+                return 1;
+            }
+            x = float(live.lastX), y = float(live.lastY);
+        }
         const int page = live.stroke.page;
         double px, py;
         screenToPage(c, page, x, y, &px, &py);  // outside the page too: a stroke may leave it
