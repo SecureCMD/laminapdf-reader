@@ -676,7 +676,13 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
 
     std::vector<TileKey> wanted;
     std::vector<std::pair<double, TileKey>> sharp;
+    // No tile of this document has finished yet: ask for the cheapest tile first. On a heavy CAD page
+    // (GECE) the centre tile costs ~2 s and the corner ones under a millisecond, so the first content
+    // appears from the corner of the viewport instead of after the most expensive tile. Once a tile is
+    // rendered, the usual centre-first order resumes.
+    const bool firstFrame = c->scheduler->rendered() == 0;
     const double cxDoc = view.x + view.w / 2, cyDoc = view.y + view.h / 2;
+    const double oxDoc = firstFrame ? view.x : cxDoc, oyDoc = firstFrame ? view.y : cyDoc;
     auto addTiles = [&](int page, int lvl, const Rect& area, std::vector<std::pair<double, TileKey>>& outv) {
         const Rect& pr = c->layout.page(page);
         const PageGrid g = pageGrid(c->pages[size_t(page)].box, pr.w, pr.h, lvl, T);
@@ -687,11 +693,12 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         for (int ty = ty0; ty <= ty1; ++ty)
             for (int tx = tx0; tx <= tx1; ++tx) {
                 const Rect r = tileRect(pr, g, tx, ty, T);
-                const double d = std::hypot(r.x + r.w / 2 - cxDoc, r.y + r.h / 2 - cyDoc);
+                const double d = std::hypot(r.x + r.w / 2 - oxDoc, r.y + r.h / 2 - oyDoc);
                 outv.push_back({d, TileKey{page, lvl, tx, ty}});
             }
     };
-    // Sharp tiles on screen, nearest the centre first. The screen is complete when all are on the GPU.
+    // Sharp tiles on screen, nearest the centre (or the viewport corner on the first frame) first.
+    // The screen is complete when all are on the GPU.
     for (int i = first; i <= last; ++i) addTiles(i, target, view, sharp);
     std::sort(sharp.begin(), sharp.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     auto allSharp = [&] {
@@ -838,13 +845,23 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         ++c->presents;
     }
 
-    // Wanted tiles: fallbacks of the visible pages, sharp tiles on screen, then what comes next.
-    for (int i = first; i <= last; ++i) {
-        std::vector<std::pair<double, TileKey>> b;
-        addTiles(i, base, c->layout.page(i), b);
-        for (auto& [d, k] : b) wanted.push_back(k);
+    // Wanted tiles: fallbacks of the visible pages, sharp tiles on screen, then what comes next. On the
+    // first frame the sharp tiles go first: a base tile of a heavy page covers half the page and is as
+    // expensive as the whole page.
+    auto addBase = [&] {
+        for (int i = first; i <= last; ++i) {
+            std::vector<std::pair<double, TileKey>> b;
+            addTiles(i, base, c->layout.page(i), b);
+            for (auto& [d, k] : b) wanted.push_back(k);
+        }
+    };
+    if (firstFrame) {
+        for (auto& [d, k] : sharp) wanted.push_back(k);
+        addBase();
+    } else {
+        addBase();
+        for (auto& [d, k] : sharp) wanted.push_back(k);
     }
-    for (auto& [d, k] : sharp) wanted.push_back(k);
     {
         std::lock_guard<std::mutex> lock(c->shownMutex);
         c->shownTiles = wanted;
