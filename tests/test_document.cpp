@@ -5,6 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+#include <laminapdf/laminapdf.h>
 #include <laminapdf_reader/reader.h>
 
 #include <cctype>
@@ -48,7 +49,8 @@ bool isHex64(const char* s) {
 
 TEST_CASE("versions") {
     CHECK(std::strlen(lpr_version_string()) > 0);
-    CHECK_EQ(std::string(lpr_engine_version_string()).rfind("0.5.", 0), size_t(0));
+    // The engine linked in is the one whose header the core was built against.
+    CHECK_EQ(std::string(lpr_engine_version_string()), std::string(LAMINAPDF_VERSION_STRING));
 }
 
 TEST_CASE("summary of a valid file") {
