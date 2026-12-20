@@ -7,6 +7,7 @@
 
 #include <laminapdf_reader/canvas.h>
 
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -586,6 +587,31 @@ void stroke(lpr_canvas* c, float x0, float y0, float x1, float y1, int eraser = 
     if (lift) lpr_canvas_stylus(c, LPR_STYLUS_UP, x1, y1, 0.6f, eraser, 0);
 }
 
+// The rectangles of the ink annotations of a page of a file, in the page's own space.
+std::vector<std::array<double, 4>> inkRects(lpr_core* core, const std::string& path, int page = 0) {
+    std::vector<std::array<double, 4>> out;
+    lp_document* doc = nullptr;
+    if (lp_document_open_file(lpr_core_engine(core), path.c_str(), nullptr, &doc) != LP_OK) return out;
+    lp_load_options lo;
+    lp_load_options_init(&lo);
+    lp_page* p = nullptr;
+    lp_annots* a = nullptr;
+    if (lp_page_load(doc, page, &lo, &p) == LP_OK && lp_page_annots(p, &a) == LP_OK) {
+        for (int i = 0; i < lp_annots_count(a); ++i) {
+            lp_annot an;
+            lp_annot_init(&an);
+            if (lp_annots_get(a, i, &an) == LP_OK && an.type && std::string(an.type) == "Ink") {
+                out.push_back(
+                    {std::min(an.x0, an.x1), std::min(an.y0, an.y1), std::max(an.x0, an.x1), std::max(an.y0, an.y1)});
+            }
+        }
+    }
+    if (a) lp_annots_close(a);
+    if (p) lp_page_close(p);
+    lp_document_close(doc);
+    return out;
+}
+
 int64_t fileSize(const std::string& path) {
     return int64_t(std::filesystem::file_size(path));
 }
@@ -803,6 +829,51 @@ TEST_CASE("ink: taps, odd samples, long strokes, a tool changed or the document 
     CHECK_EQ(lpr_canvas_edit_state(f.canvas) & (LPR_EDIT_CAN_UNDO | LPR_EDIT_DIRTY), 0u);
     f.settle(t);
     std::filesystem::remove(path);
+    std::filesystem::remove(copy);
+}
+
+TEST_CASE("ink: on a turned page and on a cropped page, the stroke is saved where it was drawn") {
+    const std::string copy = (std::filesystem::temp_directory_path() / "lpr_canvas_ink_space_copy.pdf").string();
+    auto drawAndSave = [&](const std::string& path, float x0, float y0, float x1, float y1) {
+        Fixture f;
+        CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+        lpr_canvas_resize(f.canvas, 800, 600);
+        int64_t t = 1'000'000'000;
+        f.settle(t);
+        lpr_canvas_set_tool(f.canvas, LPR_TOOL_PEN, nullptr);
+        stroke(f.canvas, x0, y0, x1, y1);
+        CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+        auto rects = inkRects(f.core, copy);
+        CHECK_EQ(rects.size(), size_t(1));
+        return rects.empty() ? std::array<double, 4>{} : rects[0];
+    };
+    // Turned a quarter clockwise: shown 792 x 612 at the width of the screen (about 0.98 pixels a point, 12 points
+    // of gap around). Across the top of what is shown is up the page's left edge: x small, y growing.
+    {
+        lpr::test::FixtureExtras extras;
+        extras.page = "/Rotate 90";
+        const std::string path =
+            writeTemp("lpr_canvas_ink_turned.pdf", lpr::test::makePdfPages({{}}, 612, 792, extras));
+        const auto r = drawAndSave(path, 110, 60, 210, 60);
+        CHECK(r[2] - r[0] < 15);  // narrow across x
+        CHECK(r[3] - r[1] > 90);  // long along y
+        CHECK(std::abs((r[0] + r[2]) / 2 - 49) < 6);
+        CHECK(std::abs(r[1] - 100) < 8);
+        CHECK(std::abs(r[3] - 202) < 8);
+        std::filesystem::remove(path);
+    }
+    // Cropped to [100 200 500 700]: shown 400 x 500 (about 1.89 pixels a point); the shown corner is (100, 700).
+    {
+        lpr::test::FixtureExtras extras;
+        extras.page = "/CropBox [100 200 500 700]";
+        const std::string path =
+            writeTemp("lpr_canvas_ink_cropped.pdf", lpr::test::makePdfPages({{}}, 612, 792, extras));
+        const auto r = drawAndSave(path, 122.6f, 117, 311, 117);
+        CHECK(std::abs(r[0] - 153) < 6);
+        CHECK(std::abs(r[2] - 253) < 6);
+        CHECK(std::abs((r[1] + r[3]) / 2 - 650) < 6);
+        std::filesystem::remove(path);
+    }
     std::filesystem::remove(copy);
 }
 
