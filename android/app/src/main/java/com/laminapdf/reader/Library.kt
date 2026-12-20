@@ -371,6 +371,7 @@ fun Library(recents: Recents, thumbnails: Thumbnails, onOpen: (Uri) -> Unit, onS
     }
     missing?.let { r ->
         AlertDialog(
+            modifier = Modifier.dialogEdge(),
             onDismissRequest = { missing = null },
             title = { Text(r.name) },
             text = { Text(stringResource(R.string.no_longer_available)) },

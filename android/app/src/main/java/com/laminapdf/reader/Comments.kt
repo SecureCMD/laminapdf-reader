@@ -229,6 +229,7 @@ fun CommentsList(comments: CommentsController, modifier: Modifier = Modifier, on
 @Composable
 fun CommentDialog(c: Comment, onClose: () -> Unit) {
     AlertDialog(
+        modifier = Modifier.dialogEdge(),
         onDismissRequest = onClose,
         title = { CommentHeader(c, epaper = false) },
         text = {

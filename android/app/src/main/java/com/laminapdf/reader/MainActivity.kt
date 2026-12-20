@@ -116,7 +116,7 @@ class MainActivity : ComponentActivity() {
         val recents = Recents(this)
         val thumbnails = Thumbnails(this)
         setContent {
-            ReaderTheme(dark = isSystemInDarkTheme() && !settings.epaper) {
+            ReaderTheme(dark = isSystemInDarkTheme() && !settings.epaper, epaper = settings.epaper) {
                 var document by remember { mutableStateOf(pending) }
                 var showSettings by remember { mutableStateOf(false) }
                 LaunchedEffect(pending) { if (pending != null) document = pending }
@@ -460,6 +460,7 @@ private fun Viewer(
     comments.shown?.let { if (!epaper) CommentDialog(it, onClose = { comments.closeShown() }) }
     link?.let { uri ->
         AlertDialog(
+            modifier = Modifier.dialogEdge(),
             onDismissRequest = { link = null },
             title = { Text(stringResource(R.string.open_link)) },
             text = { Text(uri) },
@@ -487,6 +488,7 @@ private fun Viewer(
     }
     if (ink.problem != 0) {
         AlertDialog(
+            modifier = Modifier.dialogEdge(),
             onDismissRequest = { ink.problem = 0 },
             text = { Text(stringResource(ink.problem)) },
             confirmButton = { TextButton(onClick = { ink.problem = 0 }) { Text(stringResource(R.string.close)) } },
@@ -494,6 +496,7 @@ private fun Viewer(
     }
     if (saveFailed) {
         AlertDialog(
+            modifier = Modifier.dialogEdge(),
             onDismissRequest = { saveFailed = false; leaving = false },
             text = { Text(stringResource(R.string.ink_save_failed)) },
             confirmButton = {

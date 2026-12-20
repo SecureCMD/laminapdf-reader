@@ -382,6 +382,9 @@ private class RenderThread(private val canvas: NativeCanvas) : Choreographer.Fra
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
     private var pbuffer: EGLSurface = EGL14.EGL_NO_SURFACE
     private val stats = FloatArray(NativeCanvas.STATS_SIZE)
+    private val eglSize = IntArray(2)
+    private var resized = false  // the last frame went into a buffer of another size
+    private var resizeTries = 0  // frames presented since, should the buffer never take the size
     private var surface: Surface? = null
     private var attachedOnce = false
     private var scheduled = false
@@ -461,6 +464,13 @@ private class RenderThread(private val canvas: NativeCanvas) : Choreographer.Fra
         if (window == EGL14.EGL_NO_SURFACE) return
         val r = canvas.draw(frameTimeNanos)
         if (r and NativeCanvas.DRAW_PRESENT != 0) {
+            // The window's buffers take a new size a frame or two after the view's: a frame drawn for the new size
+            // into an old buffer is shown cropped. E-paper presents only when something changes, so once the
+            // buffer has caught up the frame goes again.
+            EGL14.eglQuerySurface(display, window, EGL14.EGL_WIDTH, eglSize, 0)
+            EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, eglSize, 1)
+            resized = (eglSize[0] != width || eglSize[1] != height) && ++resizeTries <= 8
+            if (!resized) resizeTries = 0
             val update = NativeCanvas.updateOf(r)
             val s = surface
             if (update != NativeCanvas.UPDATE_NORMAL && s != null) panel?.mark(s, width, height, update)
@@ -479,7 +489,12 @@ private class RenderThread(private val canvas: NativeCanvas) : Choreographer.Fra
                 if (error == EGL14.EGL_CONTEXT_LOST) contextLost() else Log.w(TAG, "swap failed: 0x%x".format(error))
             }
         }
-        if (r and NativeCanvas.DRAW_AGAIN != 0) schedule()
+        if (resized) {
+            canvas.refresh(false)
+            schedule()
+        } else if (r and NativeCanvas.DRAW_AGAIN != 0) {
+            schedule()
+        }
     }
 
     private fun schedule() {
