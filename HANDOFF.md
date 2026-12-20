@@ -7,8 +7,12 @@ Repos implicados:
 
 | Ruta | Contenido | Estado |
 |---|---|---|
-| `~/apps/laminapdf-reader` | Este repo. Clon de `SecureCMD/laminapdf-reader` (`develop` = `bccd856`, 2026-12-18) + puerto local | Rama local `local/shield-port` con los cambios del port; `develop` limpio para seguir tirando de upstream |
-| `~/apps/laminapdf` | Motor `laminapdf` (0.5.0, `develop`) + visor SDL3 de referencia (`examples/viewer`) | Cambios sin commitear; parche completo en `patches/laminapdf-viewer-shield.patch` |
+| `~/apps/laminapdf-reader` | Este repo. Clon de `SecureCMD/laminapdf-reader` (`develop` = `bccd856`, 2026-12-18) + puerto local | **Autosuficiente**: motor en `external/laminapdf`, parches, testdata y handoff dentro del repo. Rama local `local/shield-port` con los cambios del port; `develop` limpio para seguir tirando de upstream |
+| `~/apps/laminapdf` | (Histórico, opcional) Motor `laminapdf` 0.5.0 + visor SDL3 de referencia | Se puede borrar: todo lo necesario del visor/parche motor 0.5.0 queda archivado en `patches/laminapdf-viewer-shield.patch`; ver "Visor SDL3" para re-clonar si hiciera falta |
+
+> **Independencia**: para compilar/testear el reader no se usa nada de `~/apps/laminapdf`; solo este repo
+> (incluido el submódulo `external/laminapdf`), el JDK 17, el SDK Android y CMake/Ninja/Gradle instalados
+> en el sistema. `testdata/` guarda los PDFs y capturas usados en la verificación.
 
 ## Resultado
 
@@ -17,7 +21,9 @@ Repos implicados:
   - `minSdk 27`, `targetSdk 36`, `versionName 0.0.1`.
   - ABIs: `arm64-v8a` y `armeabi-v7a` (`liblpr_jni.so`); en el SHIELD instala/ejecuta `armeabi-v7a`.
 - Instalado con `adb install -r` → `Success`; abre PDFs, renderiza fuentes no embebidas (sans/serif/mono) y no hay crashes en logcat.
-- APK del visor SDL3: `~/apps/laminapdf/build/android-viewer/lamina-viewer.apk` (3,66 MB, `io.github.securecmd.laminapdf.viewer`, `minSdk 27`, `armeabi-v7a` NEON).
+- APK del visor SDL3 (opcional; se genera si se re-clona `~/apps/laminapdf` y se aplica
+  `patches/laminapdf-viewer-shield.patch`): `build/android-viewer/lamina-viewer.apk` (3,66 MB,
+  `io.github.securecmd.laminapdf.viewer`, `minSdk 27`, `armeabi-v7a` NEON).
 
 ## Entorno de compilación (esta máquina)
 
@@ -27,6 +33,15 @@ Repos implicados:
   - Componentes: `ndk/26.2.11394342` y `build-tools/34.0.0` y `platforms/android-34` (apt, para el visor SDL3); `ndk/30.0.16248370`, `build-tools/37.0.0`, `platforms/android-37.2`, `cmake/4.1.2` (descargados por Gradle/AGP para el reader).
 - Reader: Gradle wrapper 9.9.4, AGP 9.5.3, compileSdk 37.
 - Visor SDL3: `cmake`, `ninja`, build-tools 34.0.0, NDK 26.2 (`ANDROID_ARM_NEON=ON`, `-Werror`).
+
+## Archivos locales añadidos (rama `local/shield-port`)
+
+- `HANDOFF.md` — este documento.
+- `patches/laminapdf-engine-font-fallback.patch` — fallback de fuentes para el submódulo 0.4.1.
+- `patches/laminapdf-viewer-shield.patch` — cambios históricos del visor SDL3 + motor 0.5.0.
+- `scripts/apply-engine-patch.sh` — aplica el parche de fuentes al submódulo (idempotente).
+- `testdata/pdfs/` — PDFs de prueba (familias sin embeber, estilos, embebido, mínimo).
+- `testdata/screenshots/` — capturas de verificación en el SHIELD (reader y visor).
 
 ## Cambios del port (rama `local/shield-port`)
 
@@ -50,7 +65,7 @@ Repos implicados:
     `git submodule update` tras actualizar upstream: `git -C external/laminapdf checkout -- .` y luego
     volver a ejecutar `scripts/apply-engine-patch.sh`.
 
-### Motor: fallback de fuentes no embebidas (en ambos repos)
+### Motor: fallback de fuentes no embebidas (reader 0.4.1; 0.5.0 archivado en parche)
 
 Archivos: `core/font/font.cpp` (`FontStore::substituteFileNames` + `substituteData`),
 `core/font/font.h` y `include/laminapdf/laminapdf.h` (comentarios de `font_dir` / `substitute_available`).
@@ -67,7 +82,10 @@ Nombres verificados contra `/system/etc/fonts.xml` del SHIELD:
 `serif` = `NotoSerif-{Regular,Bold,Italic,BoldItalic}`, `monospace` = `DroidSansMono.ttf`,
 `sans-serif` = `Roboto-*`.
 
-### Visor SDL3 (`~/apps/laminapdf`) — parche `patches/laminapdf-viewer-shield.patch`
+### Visor SDL3 (`~/apps/laminapdf`, histórico) — parche `patches/laminapdf-viewer-shield.patch`
+
+> El repo `~/apps/laminapdf` es prescindible para el reader y puede borrarse; este parche conserva
+> todos sus cambios (visor + motor 0.5.0) por si hace falta reconstruirlo o consultar el motor nuevo.
 
 - `examples/viewer/android/build.sh`: `ABI`, `ANDROID_PLATFORM`, `ANDROID_ARM_NEON`, `LAMINA_WERROR`,
   `MIN_API` sobreescribibles por entorno (defaults preservan el comportamiento original); fallback de
@@ -94,7 +112,7 @@ adb -s 0420617017394008e11d install -r app/build/outputs/apk/debug/app-debug.apk
 Abrir un PDF en debug (extra `path`, solo `BuildConfig.DEBUG`):
 
 ```sh
-adb -s 0420617017394008e11d push ~/apps/laminapdf/build/lamina-test-families.pdf \
+adb -s 0420617017394008e11d push testdata/pdfs/lamina-test-families.pdf \
   /sdcard/Android/data/com.laminapdf.reader/files/
 adb -s 0420617017394008e11d shell am start -n com.laminapdf.reader/.MainActivity \
   --es path "/sdcard/Android/data/com.laminapdf.reader/files/lamina-test-families.pdf"
@@ -102,16 +120,24 @@ adb -s 0420617017394008e11d shell am start -n com.laminapdf.reader/.MainActivity
 
 En release/debug normal: botón **Open file** (SAF) o `ACTION_VIEW` con un `content://`/`file://` PDF.
 
-### Tests host del reader
+### Tests host del reader (no depende de `~/apps/laminapdf`)
 
 ```sh
 cd ~/apps/laminapdf-reader
 cmake --preset release && cmake --build --preset release --parallel && ctest --preset release
 ```
 
-### Compilar e instalar el visor SDL3 (`~/apps/laminapdf`)
+Verificado: `lpr_tests` 23 tests, `ctest` 1/1 OK. (El submódulo `external/laminapdf` también
+incluye sus propios tests históricos `lamina_tests`: `fonts:` 4/0, `substituted` 1/0, `render:` 44/0,
+pero no hace falta para trabajar en el reader.)
+
+### Visor SDL3 (opcional; ya no se usa para el port)
+
+El visor solo es útil para comparar con el motor 0.5.0. Si se re-clona `laminapdf`:
 
 ```sh
+git clone --depth 1 https://github.com/SecureCMD/laminapdf.git ~/apps/laminapdf
+git -C ~/apps/laminapdf apply ~/apps/laminapdf-reader/patches/laminapdf-viewer-shield.patch
 cd ~/apps/laminapdf
 ANDROID_HOME=/usr/lib/android-sdk JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
 ABI=armeabi-v7a ANDROID_PLATFORM=android-27 MIN_API=27 ANDROID_ARM_NEON=ON \
@@ -121,14 +147,8 @@ adb -s 0420617017394008e11d shell am start -n io.github.securecmd.laminapdf.view
   --esa args "/sdcard/Android/data/io.github.securecmd.laminapdf.viewer/files/lamina-test-families.pdf"
 ```
 
-Tests host del motor (en `~/apps/laminapdf`, build `build/host`):
-
-```sh
-cmake --build build/host --target lamina_tests --parallel
-./build/host/tests/lamina_tests "fonts:"      # 4/0
-./build/host/tests/lamina_tests "substituted" # 1/0
-./build/host/tests/lamina_tests "render:"     # 44/0
-```
+> El parche del visor es contra `laminapdf` 0.5.0 (`abe0a1b`/develop de 2026-12-20); si upstream
+> avanza, puede hacer falta regenerarlo/adaptarlo.
 
 ## Verificación realizada
 
@@ -139,12 +159,17 @@ cmake --build build/host --target lamina_tests --parallel
 - Instalación SHIELD: `Success`; `dumpsys package` → `primaryCpuAbi=armeabi-v7a`, `minSdk=27`; ambos
   paquetes (`io.github.securecmd.laminapdf.viewer` y `com.laminapdf.reader`) instalados.
 - Reader en SHIELD: `open file:///.../lamina-test-families.pdf: status 0, 1 pages`; tiles 31 a 5,1 ms/tile;
-  captura `~/apps/laminapdf/build/reader-shot-families.png` (serif NotoSerif Regular/Bold/Italic/BoldItalic
+  captura `testdata/screenshots/reader-shot-families.png` (serif NotoSerif Regular/Bold/Italic/BoldItalic
   y mono DroidSansMono renderizados desde fuentes no embebidas); sin FATAL/ANR en logcat.
-- Visor SDL3 en SHIELD: `lamina-shot-families.png` (10 líneas: Times/Courier/Helvetica en todos sus
-  estilos), `lamina-shot-styles.png`, `lamina-shot-embedded.png`; logcat limpio.
-- PDFs de prueba: `~/apps/laminapdf/build/lamina-test-families.pdf`, `lamina-test-styles.pdf`,
-  `lamina-test-embedded.pdf`, `lamina-test.pdf`.
+- Visor SDL3 en SHIELD: `testdata/screenshots/lamina-shot-families.png` (10 líneas:
+  Times/Courier/Helvetica en todos sus estilos), `lamina-shot-styles.png`, `lamina-shot-embedded.png`,
+  `lamina-shot-open.png`; logcat limpio.
+- PDFs de prueba (copia local en el repo): `testdata/pdfs/lamina-test-families.pdf`,
+  `lamina-test-styles.pdf`, `lamina-test-embedded.pdf`, `lamina-test.pdf`.
+  - `lamina-test-families.pdf`: Times/Courier/Helvetica sin embeber (prueba fallback serif/mono/sans).
+  - `lamina-test-styles.pdf`: Helvetica sin embeber en 4 estilos.
+  - `lamina-test-embedded.pdf`: Helvetica embebida (texto garantizado en cualquier visor).
+  - `lamina-test.pdf`: PDF mínimo original.
 
 ## Seguir actualizando desde upstream
 
@@ -164,8 +189,8 @@ cd android && JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ANDROID_HOME=/usr/lib
 - Conflictos típicos del rebase: `android/app/build.gradle.kts` (`minSdk`/`abiFilters`),
   `strings.xml` (`app_name`), `core/src/reader.cpp` (`font_dir`).
 - Si upstream cambia la zona del motor, `apply-engine-patch.sh` fallará con mensaje claro: regenerar
-  `patches/laminapdf-engine-font-fallback.patch` desde `external/laminapdf` (o desde
-  `~/apps/laminapdf` si se actualiza el pin del submódulo).
+  `patches/laminapdf-engine-font-fallback.patch` desde `external/laminapdf` (o portarlo a la versión
+  nueva del motor; el parche de 0.5.0 está como referencia en `patches/laminapdf-viewer-shield.patch`).
 - Si Gradle pide nuevos componentes SDK, ya descarga con la licencia aceptada.
 - APKs/archivos nuevos de upstream: guardar en `downloads/` (ignorado por `.gitignore`), o usar
   `*.apk`/`*.aab`/`*.apks`/`*.idsig`, que también están ignorados. Los directorios de build
@@ -180,6 +205,7 @@ cd android && JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ANDROID_HOME=/usr/lib
 - Mono Bold/Italic se renderizan upright: Android solo trae `DroidSansMono` (una cara).
 - El constructor `FontStore`/`lp_context_options` documenta el fallback solo para Android; en escritorio
   sigue usando solo Liberation del directorio configurado.
-- Reader usa motor 0.4.1 (pin del submódulo); `~/apps/laminapdf` está en 0.5.0. El parche de fuentes
-  está replicado en ambos.
+- Reader usa motor 0.4.1 (pin del submódulo); el parche de fuentes está replicado para 0.4.1
+  (`patches/laminapdf-engine-font-fallback.patch`) y 0.5.0 (incluido en
+  `patches/laminapdf-viewer-shield.patch`).
 - APK debug firmado con la clave debug; para distribuir hace falta configurar release signing.
