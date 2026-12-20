@@ -19,11 +19,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
@@ -40,6 +43,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -157,8 +161,35 @@ fun ContentsList(tree: OutlineTree, current: Int, onPick: (OutlineItem) -> Unit,
 
 /** The side sheet that holds the contents: docked beside the page on wide screens, over it otherwise. */
 @Composable
-fun ContentsSheet(tree: OutlineTree, current: Int, onPick: (OutlineItem) -> Unit, modifier: Modifier = Modifier) {
+fun ContentsSheet(
+    tree: OutlineTree,
+    current: Int,
+    onPick: (OutlineItem) -> Unit,
+    modifier: Modifier = Modifier,
+    thumbnails: PageThumbnails? = null,
+    pageCount: Int = 0,
+    onPickPage: ((Int) -> Unit)? = null,
+) {
     Column(modifier.width(320.dp).fillMaxHeight().background(Color.White)) {
+        if (thumbnails != null && onPickPage != null && pageCount > 0) {
+            val version = thumbnails.version  // recomposes as thumbnails finish rendering
+            LazyRow(
+                Modifier.fillMaxWidth().height(150.dp).padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(count = pageCount) { p ->
+                    val bmp = remember(p, version) { thumbnails.get(p) }
+                    Column(Modifier.width(96.dp).clickable { onPickPage(p) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (bmp != null) {
+                            Image(bmp.asImageBitmap(), contentDescription = null, modifier = Modifier.height(120.dp))
+                        } else {
+                            Box(Modifier.height(120.dp).width(84.dp).background(Color(0xFFE8E8EC)))
+                        }
+                        Text("${p + 1}", fontSize = 11.sp, color = TextSoft)
+                    }
+                }
+            }
+        }
         Text(
             stringResource(R.string.outline),
             Modifier.padding(start = 24.dp, top = 16.dp, bottom = 8.dp),

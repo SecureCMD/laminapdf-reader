@@ -40,7 +40,8 @@ CMakeUserPresets.json
 DerivedData/
 *.xcarchive
 
-# Local downloads and built packages (upstream APKs, archives)
+# Local downloads and built packages (upstream APKs, archives). Online documents and corpora fetched
+# for tests (e.g. GECE_SSAA_Helipuerto-Radioelectricas.pdf, pdf-arena) live only here, never committed.
 /downloads/
 *.apk
 *.aab

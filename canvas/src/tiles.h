@@ -47,11 +47,14 @@ struct PageGrid {
 };
 
 PageGrid pageGrid(const lp_page_box& box, double pageWidthPt, double pageHeightPt, int level, int tileSize);
-// The matrix that renders tile (tx, ty) of the page at that level into a bitmap of the tile's size.
+// The matrix that renders tile (tx, ty) of the page at that level into a bitmap of the tile's size,
+// shifted one pixel in so that the bitmap carries a one-pixel bleed around the tile.
 void tileMatrix(const lp_page_box& box, const PageGrid& grid, int tx, int ty, int tileSize, double out[6]);
 // The tile's rectangle in document points, given the page's rectangle in the layout.
 Rect tileRect(const Rect& page, const PageGrid& grid, int tx, int ty, int tileSize);
-// Pixel size of a tile (the last column and row are smaller).
+// Pixel size of a tile on the page (the last column and row are smaller).
 void tileSize(const PageGrid& grid, int tx, int ty, int tileSize, int* w, int* h);
+// Pixel size of the tile's bitmap to render: its size plus one pixel of bleed on every side.
+void tileBitmapSize(const PageGrid& grid, int tx, int ty, int tileSize, int* w, int* h);
 
 }  // namespace lpr::canvas

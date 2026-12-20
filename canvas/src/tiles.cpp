@@ -36,8 +36,8 @@ PageGrid pageGrid(const lp_page_box& box, double w, double h, int level, int til
 
 void tileMatrix(const lp_page_box& box, const PageGrid& g, int tx, int ty, int tileSize, double out[6]) {
     lp_fit_matrix(&box, g.width, 1.0, out);
-    out[4] -= double(tx) * tileSize;
-    out[5] -= double(ty) * tileSize;
+    out[4] -= double(tx) * tileSize - 1.0;  // the bitmap has a one-pixel bleed around the tile
+    out[5] -= double(ty) * tileSize - 1.0;
 }
 
 Rect tileRect(const Rect& page, const PageGrid& g, int tx, int ty, int tileSize) {
@@ -49,6 +49,12 @@ Rect tileRect(const Rect& page, const PageGrid& g, int tx, int ty, int tileSize)
 void tileSize(const PageGrid& g, int tx, int ty, int tileSize, int* w, int* h) {
     *w = std::min(tileSize, g.width - tx * tileSize);
     *h = std::min(tileSize, g.height - ty * tileSize);
+}
+
+void tileBitmapSize(const PageGrid& g, int tx, int ty, int edge, int* w, int* h) {
+    tileSize(g, tx, ty, edge, w, h);
+    *w += 2;
+    *h += 2;
 }
 
 }  // namespace lpr::canvas

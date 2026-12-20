@@ -17,7 +17,8 @@ namespace lpr::canvas {
 class Backend {
 public:
     virtual ~Backend() = default;
-    // Pixels are LP_PIXEL_NATIVE (premultiplied), stride width * 4. Returns 0 on failure.
+    // Pixels are LP_PIXEL_NATIVE (premultiplied), stride width * 4, with a one-pixel bleed on every
+    // side: the texture holds the inner (width - 2) x (height - 2) pixels. Returns 0 on failure.
     virtual uint32_t createTexture(int width, int height, const void* pixels) = 0;
     virtual void destroyTexture(uint32_t texture) = 0;
     // Forget every GPU object without calling the graphics API (the context is gone).

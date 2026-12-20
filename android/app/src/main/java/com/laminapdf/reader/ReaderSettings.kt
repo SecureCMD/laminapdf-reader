@@ -32,6 +32,33 @@ class ReaderSettings(context: Context) {
             else -> Epaper.detected
         }
 
+    /** Remembered view of one document, keyed by its fingerprint. */
+    data class SavedPos(val page: Int, val x: Float, val y: Float, val zoom: Float, val paged: Boolean)
+
+    fun savedPos(fingerprint: String): SavedPos? {
+        if (fingerprint.isEmpty()) return null
+        val page = prefs.getInt("pos_${fingerprint}_page", -1)
+        if (page < 0) return null
+        return SavedPos(
+            page = page,
+            x = prefs.getFloat("pos_${fingerprint}_x", 0f),
+            y = prefs.getFloat("pos_${fingerprint}_y", 0f),
+            zoom = prefs.getFloat("pos_${fingerprint}_zoom", 0f),
+            paged = prefs.getBoolean("pos_${fingerprint}_paged", false),
+        )
+    }
+
+    fun savePos(fingerprint: String, page: Int, x: Float, y: Float, zoom: Float, paged: Boolean) {
+        if (fingerprint.isEmpty()) return
+        prefs.edit()
+            .putInt("pos_${fingerprint}_page", page)
+            .putFloat("pos_${fingerprint}_x", x)
+            .putFloat("pos_${fingerprint}_y", y)
+            .putFloat("pos_${fingerprint}_zoom", zoom)
+            .putBoolean("pos_${fingerprint}_paged", paged)
+            .apply()
+    }
+
     private fun intPref(key: String, default: Int) = object {
         val state = mutableIntStateOf(prefs.getInt(key, default))
         operator fun getValue(owner: Any?, property: Any?): Int = state.intValue

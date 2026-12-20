@@ -97,14 +97,20 @@ public:
         if (program_) glDeleteProgram(program_);
     }
 
+    // The bitmap has a one-pixel bleed on every side: the texture holds the inner pixels only.
     uint32_t createTexture(int w, int h, const void* pixels) override {
+        const int tw = w - 2, th = h - 2;
+        if (tw <= 0 || th <= 0) return 0;
         GLuint t = 0;
         glGenTextures(1, &t);
         if (!t) return 0;
         glBindTexture(GL_TEXTURE_2D, t);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, tw, th);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, w);
+        const auto* src = static_cast<const uint8_t*>(pixels) + (size_t(w) + 1) * 4;  // skip the top row and left margin
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tw, th, GL_RGBA, GL_UNSIGNED_BYTE, src);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -122,7 +128,8 @@ public:
 
     void begin(int w, int h, uint32_t argb) override {
         glViewport(0, 0, w, h);
-        glDisable(GL_BLEND);
+        glEnable(GL_BLEND);  // translucent highlight quads over opaque tiles
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDisable(GL_DEPTH_TEST);
         glClearColor(channel(argb, 16), channel(argb, 8), channel(argb, 0), channel(argb, 24));
         glClear(GL_COLOR_BUFFER_BIT);
