@@ -80,6 +80,11 @@ lpr_status lpr_core_create(lpr_core** out) {
     lp_context_options o;
     lp_context_options_init(&o);
     o.cache_budget = kEngineCacheBytes;  // decoded images per document; without a budget they stay until trimmed
+#ifdef __ANDROID__
+    // Substitutes for fonts that are not embedded: the engine expects a font directory, and device
+    // system fonts live in /system/fonts.
+    o.font_dir = "/system/fonts";
+#endif
     lp_status s = lp_context_create(&o, &core->engine);
     if (s != LP_OK) {
         delete core;
