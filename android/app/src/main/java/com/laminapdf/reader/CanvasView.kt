@@ -217,6 +217,11 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
 
     private var stroking = false  // the gesture is an ink stroke
     private var strokePointer = -1
+    private var resting = false  // the stylus lifted, a hand still rests on the screen: not a pan
+
+    private fun eraserEnd(event: MotionEvent, index: Int) =
+        event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
+            event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0
 
     private fun isStylus(event: MotionEvent, index: Int): Boolean {
         val t = event.getToolType(index)
@@ -224,29 +229,43 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
     }
 
     private fun sample(event: MotionEvent, index: Int, phase: Int, x: Float, y: Float, pressure: Float, timeNs: Long) {
-        val eraser = event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
-            event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0
         val p = if (isStylus(event, index)) pressure else -1f
-        canvas.stylus(phase, x, y, p, eraser, timeNs)
+        canvas.stylus(phase, x, y, p, eraserEnd(event, index), timeNs)
     }
 
     /** Returns true when the event belongs to an ink stroke. */
     private fun inkEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
+            resting = false
             stroking = inking && (isStylus(event, 0) || fingerDraws)
             if (stroking) {
                 strokePointer = event.getPointerId(0)
                 if (!canvas.stylus(NativeCanvas.STYLUS_DOWN, event.x, event.y,
-                        if (isStylus(event, 0)) event.pressure else -1f,
-                        event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER ||
-                            event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0, timeNs(event))) {
+                        if (isStylus(event, 0)) event.pressure else -1f, eraserEnd(event, 0), timeNs(event))) {
                     stroking = false
                 }
             }
             return stroking
         }
-        if (!stroking) return false
+        if (resting) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) resting = false
+            return true
+        }
+        if (!stroking) {
+            // The stylus comes down while a hand already rests on the screen: the hand's gesture ends, the stylus
+            // draws.
+            val i = event.actionIndex
+            if (action == MotionEvent.ACTION_POINTER_DOWN && inking && isStylus(event, i) &&
+                canvas.stylus(NativeCanvas.STYLUS_DOWN, event.getX(i), event.getY(i), event.getPressure(i),
+                    eraserEnd(event, i), timeNs(event))) {
+                canvas.touch(0, ids, xy, timeNs(event), true)
+                stroking = true
+                strokePointer = event.getPointerId(i)
+                return true
+            }
+            return false
+        }
         val index = event.findPointerIndex(strokePointer)
         if (index < 0) return true
         when (action) {
@@ -270,6 +289,8 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(event.actionIndex) == strokePointer) {
                 sample(event, index, NativeCanvas.STYLUS_UP, event.getX(index), event.getY(index), event.getPressure(index), timeNs(event))
                 stroking = false
+                // Fingers still down were a resting hand: the rest of the gesture moves nothing.
+                resting = action == MotionEvent.ACTION_POINTER_UP
             }
             MotionEvent.ACTION_CANCEL -> {
                 sample(event, index, NativeCanvas.STYLUS_CANCEL, event.getX(index), event.getY(index), -1f, timeNs(event))

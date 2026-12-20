@@ -162,6 +162,19 @@ class Recents(context: Context) {
         save()
     }
 
+    /**
+     * The document's bytes changed under its entry (its ink was saved, or a newer version was opened in place):
+     * the entry follows the new fingerprint and keeps its place; its picture is drawn again.
+     */
+    fun moved(old: String, new: String, thumbnails: Thumbnails) {
+        if (old.isEmpty() || new.isEmpty() || old == new) return
+        val entry = list.firstOrNull { it.fingerprint == old } ?: return
+        list.removeAll { it.fingerprint == new && it.id != entry.id }
+        list[list.indexOf(entry)] = entry.copy(fingerprint = new)
+        thumbnails.forget(entry.id)
+        save()
+    }
+
     fun pin(r: Recent, on: Boolean) {
         val i = list.indexOfFirst { it.id == r.id }
         if (i < 0) return

@@ -221,7 +221,14 @@ private fun Viewer(
         val ok = openDescriptor(context, uri, write = true)?.use { pfd ->
             (canvas.saveAppend(pfd.fd) == 0).also { if (it) stamp = fileStamp(pfd) }
         } ?: false
-        if (!ok) saveFailed = true
+        if (!ok) {
+            saveFailed = true
+        } else {
+            // Other bytes, another fingerprint: the recent entry follows, or the next opening would not know it.
+            val now = canvas.fingerprint() ?: ""
+            recents.moved(fingerprint, now, thumbnails)
+            if (now.isNotEmpty()) fingerprint = now
+        }
         return ok
     }
     fun close() {
@@ -280,7 +287,9 @@ private fun Viewer(
         if (status == NativeCanvas.STATUS_OK && keep != null) {
             canvas.goTo(keep.first, keep.second)
             page = canvas.currentPage
-            fingerprint = canvas.fingerprint() ?: ""
+            val now = canvas.fingerprint() ?: ""
+            recents.moved(fingerprint, now, thumbnails)  // the place being read is kept
+            fingerprint = now
             outline = withContext(Dispatchers.IO) { canvas.outline() }
             updated = true
         } else if (status == NativeCanvas.STATUS_OK) {
