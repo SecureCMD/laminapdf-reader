@@ -39,6 +39,8 @@ struct ViewerView: View {
     @AppStorage("highlighterColor") private var highlighterColor = 0xFFD400
     @AppStorage("highlighterWidth") private var highlighterWidth = 1
     @AppStorage("fingerDraws") private var fingerDraws = false
+    /// A copy with the edits, waiting for the reader to choose where it goes.
+    @State private var copy: URL?
 
     // What the file asks for, for this document only, until the reader picks otherwise in the View menu.
     @State private var fileSpreads: PageLayout.Spreads?
@@ -131,10 +133,20 @@ struct ViewerView: View {
             Button("OK", role: .cancel) {}
         }
         .alert("The ink could not be saved", isPresented: $doc.saveFailed) {
+            Button("Save a Copy…") { copy = doc.saveCopy() }
             Button("Keep the ink", role: .cancel) {}
             Button("Discard the ink and close", role: .destructive) { model.discardAndClose() }
         } message: {
-            Text("This file cannot be changed here.")
+            Text("This file cannot be changed here. A copy with the ink can be saved elsewhere.")
+        }
+        .fileMover(isPresented: Binding(get: { copy != nil }, set: { _ in }), file: copy) { result in
+            // The copy becomes the document being read; the original stays as it was. The temporary file goes.
+            if let copy { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
+            copy = nil
+            if case .success(let url) = result {
+                inking = false
+                model.replace(with: url)
+            }
         }
         .alert("Open this link?", isPresented: Binding(get: { doc.link != nil }, set: { if !$0 { doc.link = nil } }),
                presenting: doc.link) { url in

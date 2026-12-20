@@ -327,6 +327,8 @@ final class CanvasUIView: UIView, UIEditMenuInteractionDelegate {
     /// One finger draws while inking; a second finger drops the stroke and moves the pages.
     var fingerDraws = false
     private var stroke: UITouch?
+    /// Touches of a hand resting on the screen while the Pencil draws: ignored until they lift.
+    private var resting: Set<UITouch> = []
 
     private func strokeSamples(_ t: UITouch, _ phase: lpr_stylus_phase, event: UIEvent?) {
         guard let canvas else { return }
@@ -340,25 +342,45 @@ final class CanvasUIView: UIView, UIEditMenuInteractionDelegate {
         }
     }
 
-    /// Takes the touches that belong to a stroke; returns the others.
+    /// Takes the touches that belong to a stroke, or to a hand resting while the Pencil draws; returns the others.
     private func inkTouches(_ touches: Set<UITouch>, _ phase: lpr_stylus_phase, event: UIEvent?) -> Set<UITouch> {
         var rest = touches
+        if !resting.isEmpty {
+            rest.subtract(resting)
+            if phase == LPR_STYLUS_UP || phase == LPR_STYLUS_CANCEL { resting.subtract(touches) }
+        }
         if phase == LPR_STYLUS_DOWN, stroke == nil, inking, let canvas {
-            if let t = touches.first(where: { $0.type == .pencil }) ?? (fingerDraws && down.isEmpty && touches.count == 1 ? touches.first : nil) {
+            if let t = rest.first(where: { $0.type == .pencil }) ?? (fingerDraws && down.isEmpty && rest.count == 1 ? rest.first : nil) {
                 let p = t.preciseLocation(in: self), scale = Float(metalLayer.contentsScale)
                 let pressure = t.type == .pencil && t.maximumPossibleForce > 0 ? Float(t.force / t.maximumPossibleForce) : -1
                 if canvas.stylus(LPR_STYLUS_DOWN, x: Float(p.x) * scale, y: Float(p.y) * scale, pressure: pressure,
                                  eraser: false, timeNs: Int64(t.timestamp * 1e9)) {
                     stroke = t
                     rest.remove(t)
+                    if t.type == .pencil {
+                        // The Pencil comes down on a hand already resting: the hand's gesture ends and moves nothing
+                        // more; fingers coming down with the Pencil are the hand too.
+                        if !down.isEmpty {
+                            let hand = Set(down)
+                            remove(hand)
+                            resting.formUnion(hand)
+                            send(touches, cancelled: true)
+                        }
+                        resting.formUnion(rest)
+                        return []
+                    }
                 }
             }
             return rest
         }
         guard let s = stroke else { return rest }
         if phase == LPR_STYLUS_DOWN {
-            // While the Pencil draws, a resting hand is ignored; a second finger takes a finger stroke over.
-            if s.type == .pencil { return [] }
+            // While the Pencil draws, a resting hand is ignored (until it lifts); a second finger takes a finger
+            // stroke over.
+            if s.type == .pencil {
+                resting.formUnion(rest)
+                return []
+            }
             strokeSamples(s, LPR_STYLUS_CANCEL, event: event)
             stroke = nil
             ids[ObjectIdentifier(s)] = nextId
