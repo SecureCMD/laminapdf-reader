@@ -36,7 +36,7 @@ typedef enum lpr_canvas_event {
 
 typedef struct lpr_canvas_options {
     uint32_t size;
-    int threads;              /* render workers, below normal priority; 0 = cores - 2 (at least 1)        */
+    int threads;              /* render workers, below normal priority; 0 = max(cores - 2, min(3, cores - 1)) */
     int tile_size;            /* tile edge in pixels; 0 = 512                                             */
     int64_t cache_bytes;      /* GPU memory for tiles; 0 = 192 MiB                                        */
     float density;            /* device pixels per density-independent pixel (1 dp = 1/160 in); 0 = 1     */

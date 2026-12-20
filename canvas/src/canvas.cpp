@@ -526,7 +526,12 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
     c->core = core;
     lpr_canvas_options_init(&c->options);
     if (options) c->options = *options;
-    if (c->options.threads <= 0) c->options.threads = std::max(1, int(std::thread::hardware_concurrency()) - 2);
+    if (c->options.threads <= 0) {
+        // cores - 2, but at least 3 when there are 4+ cores: a 4-core phone (SHIELD) gets 3 workers, which
+        // the tile phase uses well, while desktop keeps cores - 2. Workers run below normal priority.
+        const int cores = int(std::thread::hardware_concurrency());
+        c->options.threads = std::max(1, std::max(cores - 2, std::min(3, cores - 1)));
+    }
     if (c->options.tile_size <= 0) c->options.tile_size = 512;
     if (c->options.cache_bytes <= 0) c->options.cache_bytes = int64_t(192) << 20;
     if (!(c->options.density > 0)) c->options.density = 1;
