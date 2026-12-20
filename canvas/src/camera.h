@@ -62,9 +62,9 @@ public:
 
     // Reading mode. Switching keeps the page at the top of the screen.
     void setPaged(bool paged);
-    // After the layout changed (spreads, flow, direction): this page (read before the change), at the fit of
-    // the new layout.
-    void relayout(int page);
+    // After the layout changed (spreads, flow, direction): the reading point before the change (a page, and y
+    // in 0..1 of it at the top of the screen; see readingPoint), at the fit of the new layout.
+    void relayout(int page, double y);
     bool paged() const { return paged_; }
     // The page read: in paged mode the page on screen, otherwise the first page at the top of the screen.
     int page() const;

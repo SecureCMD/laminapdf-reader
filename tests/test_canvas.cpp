@@ -7,6 +7,8 @@
 
 #include <laminapdf_reader/canvas.h>
 
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -21,9 +23,15 @@
 #include "camera.h"
 #include "canvas_internal.h"
 #include "check.h"
+#include "core_internal.h"
 #include "layout.h"
 #include "pdf_fixture.h"
 #include "tiles.h"
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 using namespace lpr::canvas;
 
@@ -63,7 +71,17 @@ struct Recorder : Backend {
     void begin(int, int, uint32_t argb) override {
         clear = argb;
         ++frames;
-        fills = draws = 0;
+        fills = draws = triangles = 0;
+        drawn.clear();
+    }
+    int triangles = 0;  // drawTriangles calls this frame
+    uint32_t lastInk = 0;
+    bool lastDarken = false;
+    void drawTriangles(const float*, int vertices, uint32_t argb, bool darken) override {
+        CHECK(vertices >= 3 && vertices % 3 == 0);
+        ++triangles;
+        lastInk = argb;
+        lastDarken = darken;
     }
     uint32_t lastFill = 0;
     void fillRect(int, int, int, int, uint32_t argb) override {
@@ -76,9 +94,15 @@ struct Recorder : Backend {
         ++blends;
         lastBlend = argb;
     }
-    void drawTexture(uint32_t t, int, int, int, int) override {
+    struct Drawn {
+        uint32_t texture;
+        int x, y, w, h;
+    };
+    std::vector<Drawn> drawn;  // this frame's textures, in order
+    void drawTexture(uint32_t t, int x, int y, int w, int h) override {
         CHECK(textures.count(t) == 1);
         ++draws;
+        drawn.push_back({t, x, y, w, h});
     }
     void setTone(float g, float s) override {
         gamma = g;
@@ -535,6 +559,381 @@ TEST_CASE("colour panel: the engine strengthens the colours, and switching it of
     std::filesystem::remove(path);
 }
 
+namespace {
+
+// Ink annotations of a page of a file, read with the engine.
+int inkCount(lpr_core* core, const std::string& path, int page = 0) {
+    lp_document* doc = nullptr;
+    if (lp_document_open_file(lpr_core_engine(core), path.c_str(), nullptr, &doc) != LP_OK) return -1;
+    lp_load_options lo;
+    lp_load_options_init(&lo);
+    lp_page* p = nullptr;
+    lp_annots* a = nullptr;
+    int n = 0;
+    if (lp_page_load(doc, page, &lo, &p) == LP_OK && lp_page_annots(p, &a) == LP_OK) {
+        for (int i = 0; i < lp_annots_count(a); ++i) {
+            lp_annot an;
+            lp_annot_init(&an);
+            if (lp_annots_get(a, i, &an) == LP_OK && an.type && std::string(an.type) == "Ink") ++n;
+        }
+    }
+    if (a) lp_annots_close(a);
+    if (p) lp_page_close(p);
+    lp_document_close(doc);
+    return n;
+}
+
+// A stroke of the stylus from (x0, y0) to (x1, y1) in pixels, in steps.
+void stroke(lpr_canvas* c, float x0, float y0, float x1, float y1, int eraser = 0, bool lift = true) {
+    const int steps = 20;
+    for (int i = 0; i <= steps; ++i) {
+        const float f = float(i) / steps;
+        const auto phase = i == 0 ? LPR_STYLUS_DOWN : LPR_STYLUS_MOVE;
+        CHECK_EQ(lpr_canvas_stylus(c, phase, x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, 0.6f, eraser, 0), 1);
+    }
+    if (lift) lpr_canvas_stylus(c, LPR_STYLUS_UP, x1, y1, 0.6f, eraser, 0);
+}
+
+// The rectangles of the ink annotations of a page of a file, in the page's own space.
+std::vector<std::array<double, 4>> inkRects(lpr_core* core, const std::string& path, int page = 0) {
+    std::vector<std::array<double, 4>> out;
+    lp_document* doc = nullptr;
+    if (lp_document_open_file(lpr_core_engine(core), path.c_str(), nullptr, &doc) != LP_OK) return out;
+    lp_load_options lo;
+    lp_load_options_init(&lo);
+    lp_page* p = nullptr;
+    lp_annots* a = nullptr;
+    if (lp_page_load(doc, page, &lo, &p) == LP_OK && lp_page_annots(p, &a) == LP_OK) {
+        for (int i = 0; i < lp_annots_count(a); ++i) {
+            lp_annot an;
+            lp_annot_init(&an);
+            if (lp_annots_get(a, i, &an) == LP_OK && an.type && std::string(an.type) == "Ink") {
+                out.push_back(
+                    {std::min(an.x0, an.x1), std::min(an.y0, an.y1), std::max(an.x0, an.x1), std::max(an.y0, an.y1)});
+            }
+        }
+    }
+    if (a) lp_annots_close(a);
+    if (p) lp_page_close(p);
+    lp_document_close(doc);
+    return out;
+}
+
+int64_t fileSize(const std::string& path) {
+    return int64_t(std::filesystem::file_size(path));
+}
+
+}  // namespace
+
+TEST_CASE("ink: a stylus stroke becomes an ink annotation, shown at once, undone, redone and saved") {
+    const std::string path = writeTemp("lpr_canvas_ink.pdf", lpr::test::makePdf(2, "Ink", 612, 792, ""));
+    const std::string bytes = [&] {
+        std::ifstream f(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(f), {});
+    }();
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+
+    // No tool: the stylus is a finger, the shell sends it on as a touch.
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_DOWN, 300, 200, 0.5f, 0, 0), 0);
+    CHECK_EQ(lpr_canvas_edit_state(f.canvas), 0u);
+
+    char first[65];
+    CHECK_EQ(lpr_canvas_fingerprint(f.canvas, first), 1);
+    lpr_canvas_set_tool(f.canvas, LPR_TOOL_PEN, nullptr);
+    stroke(f.canvas, 300, 200, 500, 260, 0, false);
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);
+    CHECK_EQ(f.rec->triangles, 1);          // the stroke under the stylus
+    CHECK_EQ(f.rec->lastInk, 0xFF000000u);  // black pen
+    CHECK(!f.rec->lastDarken);
+    lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 500, 260, 0.6f, 0, 0);
+    CHECK_EQ(lpr_canvas_edit_state(f.canvas), unsigned(LPR_EDIT_CAN_UNDO | LPR_EDIT_DIRTY));
+    CHECK(!f.events.empty() && f.events.back() == std::make_pair(int(LPR_EVENT_EDIT), 0));
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);
+    CHECK_EQ(f.rec->triangles, 1);  // still drawn while the page is drawn again with it
+    f.settle(t);
+    t += 16'666'667;
+    lpr_canvas_refresh(f.canvas, 0);
+    lpr_canvas_draw(f.canvas, t);
+    CHECK_EQ(f.rec->triangles, 0);  // the page shows it now
+    CHECK(f.rec->draws > 0);
+
+    lpr_canvas_undo(f.canvas);
+    CHECK_EQ(lpr_canvas_edit_state(f.canvas) & (LPR_EDIT_CAN_UNDO | LPR_EDIT_CAN_REDO), unsigned(LPR_EDIT_CAN_REDO));
+    lpr_canvas_redo(f.canvas);
+    CHECK_EQ(lpr_canvas_edit_state(f.canvas) & (LPR_EDIT_CAN_UNDO | LPR_EDIT_CAN_REDO), unsigned(LPR_EDIT_CAN_UNDO));
+    f.settle(t);
+
+    // Saved in place: the file's bytes stay, the edit is appended.
+    CHECK_EQ(lpr_canvas_save(f.canvas, path.c_str()), LPR_OK);
+    CHECK_EQ(lpr_canvas_edit_state(f.canvas) & LPR_EDIT_DIRTY, 0u);
+    CHECK(fileSize(path) > int64_t(bytes.size()));
+    {
+        std::ifstream in(path, std::ios::binary);
+        std::string head(bytes.size(), '\0');
+        in.read(head.data(), std::streamsize(head.size()));
+        CHECK(head == bytes);
+    }
+    CHECK_EQ(inkCount(f.core, path), 1);
+    CHECK_EQ(inkCount(f.core, path, 1), 0);
+    // The saved file has another identity, which the open document gives from now on (the shells move the
+    // recent entry to it, or the next opening would not know the file).
+    auto fileFingerprint = [&] {
+        lpr_document_summary sum;
+        lpr_document_summary_init(&sum);
+        CHECK_EQ(lpr_summarize_file(f.core, path.c_str(), nullptr, &sum), LPR_OK);
+        return std::string(sum.fingerprint);
+    };
+    char live[65];
+    CHECK_EQ(lpr_canvas_fingerprint(f.canvas, live), 1);
+    CHECK(std::string(live) != first);
+    CHECK_EQ(std::string(live), fileFingerprint());
+#ifndef _WIN32
+    // Appended through a descriptor too.
+    stroke(f.canvas, 300, 300, 500, 300);
+    {
+        const int fd = ::open(path.c_str(), O_RDWR);
+        CHECK(fd >= 0);
+        CHECK_EQ(lpr_canvas_save_fd(f.canvas, fd, 1), LPR_OK);
+        ::close(fd);
+    }
+    CHECK_EQ(lpr_canvas_fingerprint(f.canvas, live), 1);
+    CHECK_EQ(std::string(live), fileFingerprint());
+    CHECK_EQ(inkCount(f.core, path), 2);
+#endif
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("ink: the highlighter darkens, the eraser removes strokes and undo brings them back") {
+    const std::string path = writeTemp("lpr_canvas_erase.pdf", lpr::test::makePdf(1, "Erase", 612, 792, ""));
+    const std::string copy = (std::filesystem::temp_directory_path() / "lpr_canvas_erase_copy.pdf").string();
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+
+    lpr_canvas_set_tool(f.canvas, LPR_TOOL_HIGHLIGHTER, nullptr);
+    stroke(f.canvas, 300, 150, 500, 150, 0, false);
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);
+    CHECK(f.rec->lastDarken);
+    lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 500, 150, 0.6f, 0, 0);
+    lpr_canvas_set_tool(f.canvas, LPR_TOOL_PEN, nullptr);
+    stroke(f.canvas, 300, 300, 500, 300);
+    f.settle(t);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 2);
+
+    // The pen's eraser end across the pen stroke only.
+    stroke(f.canvas, 400, 280, 400, 320, 1);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 1);
+    // Off every stroke: nothing.
+    lpr_canvas_set_tool(f.canvas, LPR_TOOL_ERASER, nullptr);
+    stroke(f.canvas, 400, 450, 420, 450);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 1);
+
+    lpr_canvas_undo(f.canvas);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 2);
+    std::filesystem::remove(path);
+    std::filesystem::remove(copy);
+}
+
+TEST_CASE("ink: taps, odd samples, long strokes, a tool changed or the document closed mid-stroke") {
+    const std::string path = writeTemp("lpr_canvas_ink_edges.pdf", lpr::test::makePdf(2, "Edges", 612, 792, ""));
+    const std::string copy = (std::filesystem::temp_directory_path() / "lpr_canvas_ink_edges_copy.pdf").string();
+    Fixture f;
+    // No document: nothing happens, nothing breaks.
+    lpr_canvas_set_tool(f.canvas, LPR_TOOL_PEN, nullptr);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_DOWN, 10, 10, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 10, 10, 0.5f, 0, 0), 1);
+    lpr_canvas_undo(f.canvas);
+    CHECK_EQ(lpr_canvas_edit_state(f.canvas), 0u);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_ERR_ARGUMENT);
+
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+
+    // A tap is a dot.
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_DOWN, 400, 200, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 400, 200, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 1);
+
+    // Begun off every page (the gap at the left): no stroke, the rest of it is still the stylus's.
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_DOWN, 2, 200, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, 400, 250, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 400, 260, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 1);
+
+    // Samples that are not numbers are dropped; pressure out of range is clamped; no pressure is full width.
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_DOWN, 300, 300, 7.f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, NAN, 310, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, 350, INFINITY, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, 360, 320, NAN, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, 380, 330, -1.f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 400, 340, -1.f, 0, 0), 1);
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 2);
+
+    // A long stroke: thousands of samples, back and forth.
+    f.settle(t);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_DOWN, 300, 400, 0.5f, 0, 0), 1);
+    for (int i = 0; i < 6000; ++i) {
+        lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, 300 + float(i % 200), 400 + float(i / 200), 0.5f, 0, 0);
+    }
+    t += 16'666'667;
+    lpr_canvas_draw(f.canvas, t);
+    CHECK_EQ(f.rec->triangles, 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 300, 430, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 3);
+
+    // Cancelled (a palm, a second finger): no stroke.
+    stroke(f.canvas, 300, 500, 400, 500, 0, false);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_CANCEL, 400, 500, 0.5f, 0, 0), 1);
+    // The tool changed mid-stroke: that stroke ends with nothing; the rest of it is not drawn.
+    stroke(f.canvas, 300, 520, 400, 520, 0, false);
+    lpr_canvas_set_tool(f.canvas, LPR_TOOL_HIGHLIGHTER, nullptr);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, 450, 520, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 450, 520, 0.5f, 0, 0), 1);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 3);
+
+    // A new stroke after undo drops what could be redone.
+    lpr_canvas_undo(f.canvas);
+    CHECK(lpr_canvas_edit_state(f.canvas) & LPR_EDIT_CAN_REDO);
+    stroke(f.canvas, 300, 150, 400, 150);
+    CHECK_EQ(lpr_canvas_edit_state(f.canvas) & LPR_EDIT_CAN_REDO, 0u);
+
+    // Undo after a save, then saved again: the removal is saved too.
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 3);
+    lpr_canvas_undo(f.canvas);
+    CHECK(lpr_canvas_edit_state(f.canvas) & LPR_EDIT_DIRTY);
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    CHECK_EQ(inkCount(f.core, copy), 2);
+    f.settle(t);
+
+    // The document closed (or another opened) mid-stroke: the rest of the stroke is ignored, nothing to undo.
+    stroke(f.canvas, 300, 200, 400, 220, 0, false);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, 420, 230, 0.5f, 0, 0);
+    lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 420, 230, 0.5f, 0, 0);
+    CHECK_EQ(lpr_canvas_edit_state(f.canvas) & (LPR_EDIT_CAN_UNDO | LPR_EDIT_DIRTY), 0u);
+    f.settle(t);
+    std::filesystem::remove(path);
+    std::filesystem::remove(copy);
+}
+
+TEST_CASE("ink: on a turned page and on a cropped page, the stroke is saved where it was drawn") {
+    const std::string copy = (std::filesystem::temp_directory_path() / "lpr_canvas_ink_space_copy.pdf").string();
+    auto drawAndSave = [&](const std::string& path, float x0, float y0, float x1, float y1) {
+        Fixture f;
+        CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+        lpr_canvas_resize(f.canvas, 800, 600);
+        int64_t t = 1'000'000'000;
+        f.settle(t);
+        lpr_canvas_set_tool(f.canvas, LPR_TOOL_PEN, nullptr);
+        stroke(f.canvas, x0, y0, x1, y1);
+        CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+        auto rects = inkRects(f.core, copy);
+        CHECK_EQ(rects.size(), size_t(1));
+        return rects.empty() ? std::array<double, 4>{} : rects[0];
+    };
+    // Turned a quarter clockwise: shown 792 x 612 at the width of the screen (about 0.98 pixels a point, 12 points
+    // of gap around). Across the top of what is shown is up the page's left edge: x small, y growing.
+    {
+        lpr::test::FixtureExtras extras;
+        extras.page = "/Rotate 90";
+        const std::string path =
+            writeTemp("lpr_canvas_ink_turned.pdf", lpr::test::makePdfPages({{}}, 612, 792, extras));
+        const auto r = drawAndSave(path, 110, 60, 210, 60);
+        CHECK(r[2] - r[0] < 15);  // narrow across x
+        CHECK(r[3] - r[1] > 90);  // long along y
+        CHECK(std::abs((r[0] + r[2]) / 2 - 49) < 6);
+        CHECK(std::abs(r[1] - 100) < 8);
+        CHECK(std::abs(r[3] - 202) < 8);
+        std::filesystem::remove(path);
+    }
+    // Cropped to [100 200 500 700]: shown 400 x 500 (about 1.89 pixels a point); the shown corner is (100, 700).
+    {
+        lpr::test::FixtureExtras extras;
+        extras.page = "/CropBox [100 200 500 700]";
+        const std::string path =
+            writeTemp("lpr_canvas_ink_cropped.pdf", lpr::test::makePdfPages({{}}, 612, 792, extras));
+        const auto r = drawAndSave(path, 122.6f, 117, 311, 117);
+        CHECK(std::abs(r[0] - 153) < 6);
+        CHECK(std::abs(r[2] - 253) < 6);
+        CHECK(std::abs((r[1] + r[3]) / 2 - 650) < 6);
+        std::filesystem::remove(path);
+    }
+    std::filesystem::remove(copy);
+}
+
+TEST_CASE("ink: strokes, erasing, undo and saving on one thread while another draws the frames") {
+    const std::string path = writeTemp("lpr_canvas_ink_threads.pdf", lpr::test::makePdf(3, "Threads", 612, 792, ""));
+    const std::string copy = (std::filesystem::temp_directory_path() / "lpr_canvas_ink_threads_copy.pdf").string();
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 800, 600);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    std::atomic<bool> done{false};
+    std::thread compositor([&] {
+        int64_t ft = t;
+        while (!done.load()) {
+            ft += 16'666'667;
+            lpr_canvas_draw(f.canvas, ft);
+        }
+    });
+    // The UI thread: strokes on the pages shown, some erased, undone and redone, saved now and then; the camera
+    // moves between them.
+    for (int round = 0; round < 12; ++round) {
+        lpr_canvas_set_tool(f.canvas, round % 3 == 2 ? LPR_TOOL_HIGHLIGHTER : LPR_TOOL_PEN, nullptr);
+        for (int k = 0; k < 4; ++k) {
+            const float y = 100 + float(k) * 100;
+            const float steps = 30;
+            lpr_canvas_stylus(f.canvas, LPR_STYLUS_DOWN, 250, y, 0.5f, 0, 0);
+            for (int i = 1; i <= int(steps); ++i) {
+                lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, 250 + 300 * float(i) / steps, y + 10, 0.5f, 0, 0);
+            }
+            lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 550, y + 10, 0.5f, 0, 0);
+        }
+        lpr_canvas_stylus(f.canvas, LPR_STYLUS_DOWN, 400, 90, 0.5f, 1, 0);
+        for (int i = 0; i <= 20; ++i) lpr_canvas_stylus(f.canvas, LPR_STYLUS_MOVE, 400, 90 + float(i) * 20, 0.5f, 1, 0);
+        lpr_canvas_stylus(f.canvas, LPR_STYLUS_UP, 400, 500, 0.5f, 1, 0);
+        lpr_canvas_undo(f.canvas);
+        lpr_canvas_undo(f.canvas);
+        lpr_canvas_redo(f.canvas);
+        if (round % 4 == 3) CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+        lpr_canvas_scroll(f.canvas, 0, 150);
+        if (round == 6) lpr_canvas_zoom_at(f.canvas, 1.5f, 400, 300);
+    }
+    done = true;
+    compositor.join();
+    CHECK_EQ(lpr_canvas_save(f.canvas, copy.c_str()), LPR_OK);
+    int total = 0;
+    for (int page = 0; page < 3; ++page) total += inkCount(f.core, copy, page);
+    CHECK(total > 0);
+    CHECK_EQ(lpr_canvas_edit_state(f.canvas) & LPR_EDIT_DIRTY, 0u);
+    std::filesystem::remove(path);
+    std::filesystem::remove(copy);
+}
+
 TEST_CASE("memory pressure frees what the screen does not show, and the screen comes back") {
     const std::string path =
         writeTemp("lpr_canvas_trim.pdf", lpr::test::makePdf(60, "Trim", 612, 792, "0 g 72 72 200 200 re f"));
@@ -748,6 +1147,143 @@ TEST_CASE("changing the layout keeps the page being read") {
     lpr_canvas_set_paged(f.canvas, 1);
     lpr_canvas_turn(f.canvas, 1);
     CHECK_EQ(lpr_canvas_current_page(f.canvas), 6);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("a document reopened where it was left keeps that place when the layout it asks for applies") {
+    const std::string path =
+        writeTemp("lpr_canvas_relayout.pdf", lpr::test::makePdf(6, "Relayout", 612, 792, "0 g 72 72 200 200 re f"));
+    Fixture f;
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(f.canvas, 1860, 2480);
+    lpr_canvas_layout l;
+    lpr_canvas_layout_init(&l);
+    l.spreads = 1;
+    l.cover_alone = 0;  // the reader's choice: pairs [0 1] [2 3]...
+    lpr_canvas_set_layout(f.canvas, &l);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    // Reopened near the end of the second page, which shares its row with the first.
+    lpr_canvas_go_to(f.canvas, 1, 0.95f);
+    float y = 0;
+    const int read = lpr_canvas_reading_point(f.canvas, &y);
+    CHECK(y > 0.9f);
+    // The file asks for the cover alone, right to left: the place stays, not the top of the document.
+    l.cover_alone = 1;
+    l.right_to_left = 1;
+    lpr_canvas_set_layout(f.canvas, &l);
+    float after = 0;
+    CHECK_EQ(lpr_canvas_reading_point(f.canvas, &after), read);
+    CHECK(std::abs(after - y) < 0.01f);
+    // One page at a time: the same point of the same page.
+    l.spreads = 0;
+    lpr_canvas_set_layout(f.canvas, &l);
+    CHECK_EQ(lpr_canvas_reading_point(f.canvas, &after), read);
+    CHECK(std::abs(after - y) < 0.01f);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("tiles kept through a change of look or an edit are drawn on their own page after a layout change") {
+    // Six pages of six colours: a texture's centre tells its page.
+    const uint32_t colours[6] = {0xFF0000, 0x00C000, 0x0000FF, 0xE0E000, 0xE000E0, 0x00E0E0};
+    std::vector<lpr::test::FixturePage> pages;
+    for (uint32_t c : colours) {
+        char fill[96];
+        std::snprintf(fill, sizeof fill, "%.3f %.3f %.3f rg 0 0 612 792 re f", ((c >> 16) & 0xFF) / 255.0,
+                      ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0);
+        pages.push_back({fill, {}});
+    }
+    const std::string path = writeTemp("lpr_canvas_kept_tiles.pdf", lpr::test::makePdfPages(pages));
+    auto pageOf = [&](uint32_t px) {  // nearest of the six colours (a paper tint shifts them a little)
+        int best = -1;
+        double bestD = 1e9;
+        for (int i = 0; i < 6; ++i) {
+            double d = 0;
+            for (int sh : {0, 8, 16}) {
+                const double a = (px >> sh) & 0xFF, b = (colours[i] >> sh) & 0xFF;
+                d += (a - b) * (a - b);
+            }
+            if (d < bestD) bestD = d, best = i;
+        }
+        return best;
+    };
+    for (int round = 0; round < 24; ++round) {
+        Fixture f;
+        if (round == 2 || round == 3) {  // e-paper: final frames only
+            lpr_canvas_display d;
+            lpr_canvas_display_init(&d);
+            d.epaper = 1;
+            lpr_canvas_set_display(f.canvas, &d);
+        }
+        CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+        lpr_canvas_resize(f.canvas, 1000, 1400);
+        lpr_canvas_layout l;
+        lpr_canvas_layout_init(&l);
+        l.spreads = 1;
+        l.cover_alone = 0;  // [0 1] [2 3] [4 5]
+        lpr_canvas_set_layout(f.canvas, &l);
+        int64_t t = 1'000'000'000;
+        if (round >= 4) {
+            // The layout the file asks for comes while the first tiles are still being drawn.
+            lpr_canvas_draw(f.canvas, t);
+        } else {
+            f.settle(t);
+        }
+        if (round >= 3) {
+            // Only the layout changes.
+        } else if (round == 0 || round == 2) {
+            // A change of look keeps the tiles shown until the new ones are complete...
+            lpr_canvas_display d;
+            lpr_canvas_display_init(&d);
+            d.paper = 0xF4ECD8;
+            d.epaper = round == 2;
+            lpr_canvas_set_display(f.canvas, &d);
+        } else {
+            // ...and so does an edit, over its page.
+            lpr_canvas_set_tool(f.canvas, LPR_TOOL_PEN, nullptr);
+            stroke(f.canvas, 300, 300, 400, 320);
+        }
+        t += 16'666'667;
+        lpr_canvas_draw(f.canvas, t);
+        // ...when the layout changes: [0] [2 1] [4 3] [5].
+        l.cover_alone = 1;
+        l.right_to_left = 1;
+        lpr_canvas_set_layout(f.canvas, &l);
+        // Each frame until settled, then the final one: every texture drawn where its own page is in the final
+        // frame (no tile of one page over another).
+        std::vector<std::vector<Recorder::Drawn>> frames;
+        std::map<uint32_t, uint32_t> centre;
+        for (int i = 0; i < 200; ++i) {
+            if (i > 0 || round < 4) waitIdle(f.canvas);  // the first time, the view learns of it mid-render
+            t += 16'666'667;
+            const unsigned r = lpr_canvas_draw(f.canvas, t);
+            if (r & LPR_DRAW_PRESENT) {  // e-paper draws complete frames only
+                frames.push_back(f.rec->drawn);
+                for (const auto& d : f.rec->drawn) centre[d.texture] = f.rec->textures[d.texture].centre;
+            }
+            if (!(r & LPR_DRAW_AGAIN) && i > 3) break;
+        }
+        f.settle(t);
+        t += 16'666'667;
+        lpr_canvas_refresh(f.canvas, 0);
+        lpr_canvas_draw(f.canvas, t);
+        const auto final = f.rec->drawn;
+        CHECK(!final.empty());
+        auto finalPageAt = [&](int x, int y) {
+            for (const auto& d : final)
+                if (x >= d.x && x < d.x + d.w && y >= d.y && y < d.y + d.h)
+                    return pageOf(f.rec->textures[d.texture].centre);
+            return -1;
+        };
+        int wrong = 0;
+        for (const auto& frame : frames) {
+            for (const auto& d : frame) {
+                const int at = finalPageAt(d.x + d.w / 2, d.y + d.h / 2);
+                if (at >= 0 && at != pageOf(centre[d.texture])) ++wrong;
+            }
+        }
+        CHECK_EQ(wrong, 0);
+    }
     std::filesystem::remove(path);
 }
 

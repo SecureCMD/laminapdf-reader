@@ -162,6 +162,19 @@ class Recents(context: Context) {
         save()
     }
 
+    /**
+     * The document's bytes changed under its entry (its ink was saved, or a newer version was opened in place):
+     * the entry follows the new fingerprint and keeps its place; its picture is drawn again.
+     */
+    fun moved(old: String, new: String, thumbnails: Thumbnails) {
+        if (old.isEmpty() || new.isEmpty() || old == new) return
+        val entry = list.firstOrNull { it.fingerprint == old } ?: return
+        list.removeAll { it.fingerprint == new && it.id != entry.id }
+        list[list.indexOf(entry)] = entry.copy(fingerprint = new)
+        thumbnails.forget(entry.id)
+        save()
+    }
+
     fun pin(r: Recent, on: Boolean) {
         val i = list.indexOfFirst { it.id == r.id }
         if (i < 0) return
@@ -173,7 +186,11 @@ class Recents(context: Context) {
         list.removeAll { it.id == r.id }
         unavailable.remove(r.id)
         thumbnails.forget(r.id)
-        runCatching { app.contentResolver.releasePersistableUriPermission(Uri.parse(r.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val uri = Uri.parse(r.uri)
+        val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { app.contentResolver.releasePersistableUriPermission(uri, rw) }.onFailure {
+            runCatching { app.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
         if (save) save()
     }
 
@@ -205,10 +222,16 @@ class Recents(context: Context) {
     companion object {
         private const val LIMIT = 60
 
-        /** Keeps the right to read a picked file after the app restarts (only for files from the system picker). */
+        /**
+         * Keeps the right to read a picked file after the app restarts (only for files from the system picker), and
+         * to write it (ink is saved into it) where the provider allows.
+         */
         fun keepAccess(context: Context, uri: Uri) {
             if (uri.scheme != "content") return
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, rw) }.onFailure {
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
         }
     }
 }
@@ -348,6 +371,7 @@ fun Library(recents: Recents, thumbnails: Thumbnails, onOpen: (Uri) -> Unit, onS
     }
     missing?.let { r ->
         AlertDialog(
+            modifier = Modifier.dialogEdge(),
             onDismissRequest = { missing = null },
             title = { Text(r.name) },
             text = { Text(stringResource(R.string.no_longer_available)) },

@@ -119,6 +119,54 @@ final class OpenDocument: ObservableObject, Identifiable {
     var fingerprint = ""
     /// Called when the page read changes, to remember it.
     var onRead: (() -> Void)?
+    /// Called after the edits were written into the file: its fingerprint before and after.
+    var onSaved: ((String, String) -> Void)?
+    /// LPR_EDIT_* bits, refreshed with every edit.
+    @Published var editState: UInt32 = 0
+    /// Why the last edit could not be made, for an alert.
+    @Published var inkProblem: String?
+    /// The edits could not be written into the file.
+    @Published var saveFailed = false
+
+    var dirty: Bool { canvas.editState & UInt32(LPR_EDIT_DIRTY) != 0 }
+
+    /// Appends the edits to the file, coordinated with other writers (iCloud, the Files app). False when the file
+    /// cannot be written; the reader is told.
+    @discardableResult
+    func saveInk() -> Bool {
+        guard dirty else { return true }
+        var status = LPR_ERR_IO
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forMerging, error: &coordinationError) { u in
+            status = canvas.save(path: u.path)
+        }
+        if status != LPR_OK {
+            saveFailed = true
+            return false
+        }
+        // Other bytes, another fingerprint: the recent entry follows, or the next opening would not know the file.
+        let before = fingerprint
+        fingerprint = canvas.fingerprint()
+        onSaved?(before, fingerprint)
+        return true
+    }
+
+    /// The whole document with its edits, written to a temporary file to be moved where the reader chooses.
+    func saveCopy() -> URL? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let file = dir.appendingPathComponent(url.lastPathComponent)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        guard canvas.save(path: file.path) == LPR_OK else {
+            try? FileManager.default.removeItem(at: dir)
+            inkProblem = "The copy could not be written."
+            return nil
+        }
+        return file
+    }
 
     init(canvas: NativeCanvas, url: URL, scoped: Bool) {
         self.canvas = canvas
@@ -134,6 +182,15 @@ final class OpenDocument: ObservableObject, Identifiable {
         canvas.onLink = { [weak self] in
             guard let self, let s = self.canvas.takeLink(), let url = URL(string: s) else { return }
             self.link = url
+        }
+        canvas.onEdit = { [weak self] error in
+            guard let self else { return }
+            self.editState = self.canvas.editState
+            if error == Int32(LPR_EDIT_ERROR_READ_ONLY) {
+                self.inkProblem = "This document is protected or damaged: ink cannot be added to it."
+            } else if error != 0 {
+                self.inkProblem = "The ink could not be added."
+            }
         }
     }
 
@@ -180,6 +237,7 @@ final class ReaderModel: ObservableObject {
                                             queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.saveReading()
+                self?.document?.saveInk()
                 self?.trim(level: 1)
             }
         })
@@ -203,16 +261,19 @@ final class ReaderModel: ObservableObject {
 
     /// Back in the app: if the open document's file changed meanwhile, show the new version where reading was.
     private func reloadIfChanged() {
-        guard let doc = document, doc.canvas.fileChanged() else { return }
+        // Edits not saved stay: a newer file does not replace them.
+        guard let doc = document, !doc.dirty, doc.canvas.fileChanged() else { return }
         let point = doc.canvas.readingPoint()
         saveReading()
-        open(doc.url, at: point) { [weak self] in
+        open(doc.url, at: point, replacing: doc.fingerprint) { [weak self] in
             self?.notice = "The document changed and was opened again"
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self?.notice = nil }
         }
     }
 
-    func open(_ url: URL, at point: (page: Int, y: Float)? = nil, then: (() -> Void)? = nil) {
+    /// replacing: the fingerprint of the version this one replaces, whose recent entry it takes over.
+    func open(_ url: URL, at point: (page: Int, y: Float)? = nil, replacing: String? = nil,
+              then: (() -> Void)? = nil) {
         let scoped = url.startAccessingSecurityScopedResource()
         let pages = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("pages", isDirectory: true).path
@@ -234,6 +295,7 @@ final class ReaderModel: ObservableObject {
                 }
                 let doc = OpenDocument(canvas: canvas, url: url, scoped: scoped)
                 doc.fingerprint = canvas.fingerprint()
+                if let replacing { self.moved(from: replacing, to: doc.fingerprint, url: url) }
                 // Back where reading stopped.
                 let entry = self.remember(url, pages: doc.pageCount, fingerprint: doc.fingerprint)
                 if let point {
@@ -244,6 +306,7 @@ final class ReaderModel: ObservableObject {
                     doc.page = canvas.currentPage
                 }
                 doc.onRead = { [weak self] in self?.saveReading() }
+                doc.onSaved = { [weak self] old, new in self?.moved(from: old, to: new, url: url) }
                 self.document = doc
                 then?()
                 Task.detached(priority: .utility) {
@@ -265,6 +328,32 @@ final class ReaderModel: ObservableObject {
     }
 
     func close() {
+        saveReading()
+        guard document?.saveInk() ?? true else { return }  // the alert says why; closing again discards
+        document = nil
+    }
+
+    /// The document's bytes changed under its entry (its ink was saved, or a newer version was opened in place):
+    /// the entry follows the new fingerprint and keeps its place; its picture is drawn again.
+    private func moved(from old: String, to new: String, url: URL) {
+        guard !old.isEmpty, !new.isEmpty, old != new,
+              let id = recents.first(where: { $0.fingerprint == old })?.id else { return }
+        recents.removeAll { $0.fingerprint == new && $0.id != id }
+        if let i = recents.firstIndex(where: { $0.id == id }) { recents[i].fingerprint = new }
+        Thumbnails.shared.make(id, url: url)
+        save()
+    }
+
+    /// The copy saved with the edits replaces the open document, at the same place.
+    func replace(with url: URL) {
+        let point = document?.canvas.readingPoint()
+        saveReading()
+        document = nil
+        open(url, at: point)
+    }
+
+    /// Closes without the edits that could not be saved.
+    func discardAndClose() {
         saveReading()
         document = nil
     }

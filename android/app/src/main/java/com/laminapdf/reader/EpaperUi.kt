@@ -98,6 +98,7 @@ fun EpaperMenu(
     onSearch: (() -> Unit)? = null,
     onLayers: (() -> Unit)? = null,
     onComments: (() -> Unit)? = null,
+    onPen: (() -> Unit)? = null,
 ) {
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Row(
@@ -123,6 +124,7 @@ fun EpaperMenu(
                 if (onSearch != null) add(stringResource(R.string.search) to onSearch)
                 if (onComments != null) add(stringResource(R.string.comments) to onComments)
                 if (onLayers != null) add(stringResource(R.string.layers) to onLayers)
+                if (onPen != null) add(stringResource(R.string.pen) to onPen)
                 add(stringResource(R.string.fit) to onFit)
                 add(stringResource(R.string.darkness, darkness) to onDarkness)
                 add(stringResource(R.string.refresh) to onRefresh)

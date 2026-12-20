@@ -207,8 +207,111 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
         return true
     }
 
+    // ---- ink: with a tool chosen, the stylus draws and fingers move the pages (or one finger draws too)
+
+    /** A tool is chosen: the stylus (and a finger, with [fingerDraws]) goes to the ink. */
+    var inking = false
+
+    /** One finger draws when inking; two fingers still move and zoom (the stroke started is dropped). */
+    var fingerDraws = false
+
+    private var stroking = false  // the gesture is an ink stroke
+    private var strokePointer = -1
+    private var resting = false  // the stylus lifted, a hand still rests on the screen: not a pan
+
+    private fun eraserEnd(event: MotionEvent, index: Int) =
+        event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
+            event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0
+
+    private fun isStylus(event: MotionEvent, index: Int): Boolean {
+        val t = event.getToolType(index)
+        return t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    private fun sample(event: MotionEvent, index: Int, phase: Int, x: Float, y: Float, pressure: Float, timeNs: Long) {
+        val p = if (isStylus(event, index)) pressure else -1f
+        canvas.stylus(phase, x, y, p, eraserEnd(event, index), timeNs)
+    }
+
+    /** Returns true when the event belongs to an ink stroke. */
+    private fun inkEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            resting = false
+            stroking = inking && (isStylus(event, 0) || fingerDraws)
+            if (stroking) {
+                strokePointer = event.getPointerId(0)
+                if (!canvas.stylus(NativeCanvas.STYLUS_DOWN, event.x, event.y,
+                        if (isStylus(event, 0)) event.pressure else -1f, eraserEnd(event, 0), timeNs(event))) {
+                    stroking = false
+                }
+            }
+            return stroking
+        }
+        if (resting) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) resting = false
+            return true
+        }
+        if (!stroking) {
+            // The stylus comes down while a hand already rests on the screen: the hand's gesture ends, the stylus
+            // draws.
+            val i = event.actionIndex
+            if (action == MotionEvent.ACTION_POINTER_DOWN && inking && isStylus(event, i) &&
+                canvas.stylus(NativeCanvas.STYLUS_DOWN, event.getX(i), event.getY(i), event.getPressure(i),
+                    eraserEnd(event, i), timeNs(event))) {
+                canvas.touch(0, ids, xy, timeNs(event), true)
+                stroking = true
+                strokePointer = event.getPointerId(i)
+                return true
+            }
+            return false
+        }
+        val index = event.findPointerIndex(strokePointer)
+        if (index < 0) return true
+        when (action) {
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // A finger stroke and a second finger: they move the pages after all. A stylus ignores the palm.
+                if (!isStylus(event, index)) {
+                    canvas.stylus(NativeCanvas.STYLUS_CANCEL, event.getX(index), event.getY(index), -1f, false, timeNs(event))
+                    stroking = false
+                    return false
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                for (h in 0 until event.historySize) {
+                    sample(event, index, NativeCanvas.STYLUS_MOVE, event.getHistoricalX(index, h),
+                        event.getHistoricalY(index, h), event.getHistoricalPressure(index, h),
+                        event.getHistoricalEventTime(h) * 1_000_000L)
+                }
+                sample(event, index, NativeCanvas.STYLUS_MOVE, event.getX(index), event.getY(index),
+                    event.getPressure(index), timeNs(event))
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(event.actionIndex) == strokePointer) {
+                sample(event, index, NativeCanvas.STYLUS_UP, event.getX(index), event.getY(index), event.getPressure(index), timeNs(event))
+                stroking = false
+                // Fingers still down were a resting hand: the rest of the gesture moves nothing.
+                resting = action == MotionEvent.ACTION_POINTER_UP
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                sample(event, index, NativeCanvas.STYLUS_CANCEL, event.getX(index), event.getY(index), -1f, timeNs(event))
+                stroking = false
+            }
+        }
+        return true
+    }
+
+    private fun timeNs(event: MotionEvent) =
+        if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val wasStroking = stroking
+        if (inkEvent(event)) return true
+        if (wasStroking && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            // The fingers take over from a dropped finger stroke: a new gesture with every pointer down.
+            sendTouch(event)
+            return true
+        }
         watchLongPress(event)
         val action = event.actionMasked
         val cancelled = action == MotionEvent.ACTION_CANCEL
@@ -238,9 +341,20 @@ class CanvasView(context: Context, private val canvas: NativeCanvas) : SurfaceVi
                 n++
             }
         }
-        val timeNs = if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
-        canvas.touch(n, ids, xy, timeNs, cancelled)
+        canvas.touch(n, ids, xy, timeNs(event), cancelled)
         return true
+    }
+
+    /** Every pointer of the event as down, for the camera. */
+    private fun sendTouch(event: MotionEvent) {
+        var n = 0
+        for (i in 0 until minOf(event.pointerCount, MAX_POINTERS)) {
+            ids[n] = event.getPointerId(i)
+            xy[2 * n] = event.getX(i)
+            xy[2 * n + 1] = event.getY(i)
+            n++
+        }
+        canvas.touch(n, ids, xy, timeNs(event), false)
     }
 
     private companion object {
@@ -268,6 +382,9 @@ private class RenderThread(private val canvas: NativeCanvas) : Choreographer.Fra
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
     private var pbuffer: EGLSurface = EGL14.EGL_NO_SURFACE
     private val stats = FloatArray(NativeCanvas.STATS_SIZE)
+    private val eglSize = IntArray(2)
+    private var resized = false  // the last frame went into a buffer of another size
+    private var resizeTries = 0  // frames presented since, should the buffer never take the size
     private var surface: Surface? = null
     private var attachedOnce = false
     private var scheduled = false
@@ -347,6 +464,13 @@ private class RenderThread(private val canvas: NativeCanvas) : Choreographer.Fra
         if (window == EGL14.EGL_NO_SURFACE) return
         val r = canvas.draw(frameTimeNanos)
         if (r and NativeCanvas.DRAW_PRESENT != 0) {
+            // The window's buffers take a new size a frame or two after the view's: a frame drawn for the new size
+            // into an old buffer is shown cropped. E-paper presents only when something changes, so once the
+            // buffer has caught up the frame goes again.
+            EGL14.eglQuerySurface(display, window, EGL14.EGL_WIDTH, eglSize, 0)
+            EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, eglSize, 1)
+            resized = (eglSize[0] != width || eglSize[1] != height) && ++resizeTries <= 8
+            if (!resized) resizeTries = 0
             val update = NativeCanvas.updateOf(r)
             val s = surface
             if (update != NativeCanvas.UPDATE_NORMAL && s != null) panel?.mark(s, width, height, update)
@@ -365,7 +489,12 @@ private class RenderThread(private val canvas: NativeCanvas) : Choreographer.Fra
                 if (error == EGL14.EGL_CONTEXT_LOST) contextLost() else Log.w(TAG, "swap failed: 0x%x".format(error))
             }
         }
-        if (r and NativeCanvas.DRAW_AGAIN != 0) schedule()
+        if (resized) {
+            canvas.refresh(false)
+            schedule()
+        } else if (r and NativeCanvas.DRAW_AGAIN != 0) {
+            schedule()
+        }
     }
 
     private fun schedule() {

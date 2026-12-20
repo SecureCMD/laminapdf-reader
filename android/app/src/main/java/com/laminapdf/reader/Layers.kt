@@ -58,6 +58,7 @@ fun LayersDialog(canvas: NativeCanvas, onClose: () -> Unit) {
         rows = canvas.layerRows() // a radio-button group may have turned others off
     }
     AlertDialog(
+        modifier = Modifier.dialogEdge(),
         onDismissRequest = onClose,
         title = { Text(stringResource(R.string.layers)) },
         text = {

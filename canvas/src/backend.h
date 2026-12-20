@@ -27,6 +27,15 @@ public:
     virtual void drawTexture(uint32_t texture, int x, int y, int w, int h) = 0;
     // A rectangle blended over what is drawn (alpha in the top byte, colour not premultiplied).
     virtual void blendRect(int x, int y, int w, int h, uint32_t argb) { fillRect(x, y, w, h, argb); }
+    // Triangles in pixels (x, y per vertex, three vertices each) in one colour (not premultiplied). Normal:
+    // blended over the frame by alpha. Darken: each channel becomes the smaller of the colour's and the
+    // frame's, which overlapping triangles cannot darken twice (a highlighter on paper).
+    virtual void drawTriangles(const float* xy, int vertices, uint32_t argb, bool darken) {
+        (void)xy;
+        (void)vertices;
+        (void)argb;
+        (void)darken;
+    }
     // Tone for the textures drawn after it in this frame: each colour channel raised to 'gamma' (above 1
     // darkens grey and anti-aliased edges, white and black stay), then saturation scaled around the luma.
     virtual void setTone(float gamma, float saturation) {

@@ -34,7 +34,9 @@ typedef enum lpr_canvas_event {
     LPR_EVENT_PAGE = 2,      /* the page read changed; value is the new page, 0-based                        */
     LPR_EVENT_LINK = 3,      /* a tap on a link to a web address or e-mail: take it with lpr_canvas_take_link  */
     LPR_EVENT_SELECTION = 4, /* the text selection changed, appeared or went: lpr_canvas_selection       */
-    LPR_EVENT_COMMENT = 5    /* a tap on a comment on a page: read it as LPR_COMMENT_TAPPED (it is marked) */
+    LPR_EVENT_COMMENT = 5,   /* a tap on a comment on a page: read it as LPR_COMMENT_TAPPED (it is marked) */
+    LPR_EVENT_EDIT = 6       /* ink was added or removed, undone or redone, or saved: lpr_canvas_edit_state;
+                                value is an LPR_EDIT_ERROR_* when an edit could not be made, else 0      */
 } lpr_canvas_event;
 
 typedef struct lpr_canvas_options {
@@ -373,6 +375,61 @@ unsigned lpr_canvas_draw(lpr_canvas* canvas, int64_t frame_time_ns);
    went up. cancelled: the system took the gesture (no fling). */
 void lpr_canvas_touch(lpr_canvas* canvas, int count, const int32_t* ids, const float* xy, int64_t time_ns,
                       int cancelled);
+
+/* ---- ink (UI thread) ------------------------------------------------------------------------------
+ * With a tool chosen, the stylus draws (or erases) and fingers still move and zoom the pages: the shell sends
+ * stylus events to lpr_canvas_stylus and fingers to lpr_canvas_touch (or fingers to lpr_canvas_stylus too
+ * when the reader draws with a finger). A stroke becomes an ink annotation of the page it started on when
+ * the stylus lifts; it stays on screen while the page is drawn again with it. Edits are kept in the document
+ * until saved; undo and redo cover the strokes and erasures of the session. */
+
+typedef enum lpr_tool {
+    LPR_TOOL_NONE = 0,
+    LPR_TOOL_PEN = 1,         /* opaque, width follows pressure                                          */
+    LPR_TOOL_HIGHLIGHTER = 2, /* translucent, multiplied over the page, even width                       */
+    LPR_TOOL_ERASER = 3       /* removes the ink annotations it touches                                  */
+} lpr_tool;
+
+typedef struct lpr_ink_style {
+    uint32_t size;
+    uint32_t color; /* 0xRRGGBB                                                                         */
+    float width;    /* points at zoom 1 (at full pressure for the pen)                                  */
+    float opacity;  /* 0..1                                                                             */
+} lpr_ink_style;
+
+/* The defaults of a tool: black 1.5 pt pen, yellow 12 pt highlighter at 0.35. */
+void lpr_ink_style_init(lpr_ink_style* style, lpr_tool tool);
+/* style may be NULL: the tool's defaults. */
+void lpr_canvas_set_tool(lpr_canvas* canvas, lpr_tool tool, const lpr_ink_style* style);
+
+typedef enum lpr_stylus_phase {
+    LPR_STYLUS_DOWN = 0,
+    LPR_STYLUS_MOVE = 1,
+    LPR_STYLUS_UP = 2,
+    LPR_STYLUS_CANCEL = 3
+} lpr_stylus_phase;
+/* One sample of the stylus, in pixels of the canvas. pressure 0..1, or a negative value when the device has
+   none. eraser: the stylus's eraser end or button erases whatever the tool. Without a tool it does nothing
+   and returns 0; returns 1 when the event was taken. */
+int lpr_canvas_stylus(lpr_canvas* canvas, lpr_stylus_phase phase, float x, float y, float pressure, int eraser,
+                      int64_t time_ns);
+
+enum {
+    LPR_EDIT_CAN_UNDO = 1,
+    LPR_EDIT_CAN_REDO = 2,
+    LPR_EDIT_DIRTY = 4,    /* edits not saved yet                                                         */
+    LPR_EDIT_READ_ONLY = 8 /* the document takes no edits (encrypted or damaged): strokes are not kept     */
+};
+enum { LPR_EDIT_ERROR_READ_ONLY = 1, LPR_EDIT_ERROR_FAILED = 2 };
+unsigned lpr_canvas_edit_state(lpr_canvas* canvas);
+void lpr_canvas_undo(lpr_canvas* canvas);
+void lpr_canvas_redo(lpr_canvas* canvas);
+/* Saves the edits as an incremental update (the file's bytes stay as they were, the edits are appended).
+   path: the file the document came from (appended in place) or another one (a whole copy). fd: open for
+   reading and writing; append 1 when it is the file the document came from, else the whole file is written
+   from offset 0. Waits for edits still pending. */
+lpr_status lpr_canvas_save(lpr_canvas* canvas, const char* path);
+lpr_status lpr_canvas_save_fd(lpr_canvas* canvas, int fd, int append);
 
 /* ---- diagnostics (developer overlay) -------------------------------------------------------------- */
 

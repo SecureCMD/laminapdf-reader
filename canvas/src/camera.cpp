@@ -82,10 +82,10 @@ void Camera::setPaged(bool paged) {
     }
 }
 
-void Camera::relayout(int page) {
+void Camera::relayout(int page, double y) {
     flinging_ = zooming_ = false;
     if (!paged_) zoom_ = fitWidthZoom();
-    goToPage(page);
+    goToPoint(page, y);
 }
 
 void Camera::goToPage(int page) {
