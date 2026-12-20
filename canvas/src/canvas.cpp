@@ -2443,7 +2443,7 @@ lpr_status lpr_canvas_save_fd(lpr_canvas* c, int fd, int append) {
     {
         std::lock_guard<std::mutex> lock(c->docMutex);
         if (!c->doc) return LPR_ERR_ARGUMENT;
-        s = lp_document_save_fd(c->doc, fd, append ? LP_SAVE_APPEND : 0u);
+        s = lp_document_save_fd(c->doc, fd, append ? uint32_t{LP_SAVE_APPEND} : 0u);
     }
     notifyEdit(c, 0);
     return lpr_status_from_engine(s);
