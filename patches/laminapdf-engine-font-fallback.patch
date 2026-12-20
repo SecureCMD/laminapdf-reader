@@ -1,8 +1,8 @@
 diff --git a/core/font/font.cpp b/core/font/font.cpp
-index 09e6672..11e004e 100644
+index 7a2c664..fd9b21d 100644
 --- a/core/font/font.cpp
 +++ b/core/font/font.cpp
-@@ -361,12 +361,39 @@ std::string FontStore::substituteName(const std::string& baseName, int flags) {
+@@ -485,12 +485,39 @@ std::string FontStore::substituteName(const std::string& baseName, int flags) {
             (bold && italic ? "BoldItalic" : bold ? "Bold" : italic ? "Italic" : "Regular");
  }
  
@@ -45,10 +45,10 @@ index 09e6672..11e004e 100644
      return buf;
  }
 diff --git a/core/font/font.h b/core/font/font.h
-index 42d222e..e086eb5 100644
+index ab0d8c8..9fc5bf3 100644
 --- a/core/font/font.h
 +++ b/core/font/font.h
-@@ -86,7 +86,8 @@ public:
+@@ -93,7 +93,8 @@ public:
  // One per document. Thread-safe.
  class FontStore {
  public:
@@ -57,9 +57,9 @@ index 42d222e..e086eb5 100644
 +    // missing there, its Android system fallback is tried (Roboto, NotoSerif, DroidSansMono).
      explicit FontStore(std::string substituteDir = "fonts");
      ~FontStore();
-     FontProgram* get(Document& doc, const Dict* fontDict);
+     // The font of a font dictionary; whoever holds it keeps it in memory.
 diff --git a/include/laminapdf/laminapdf.h b/include/laminapdf/laminapdf.h
-index 1e46c9c..982722e 100644
+index 509ab1d..037999e 100644
 --- a/include/laminapdf/laminapdf.h
 +++ b/include/laminapdf/laminapdf.h
 @@ -75,7 +75,8 @@ typedef struct lp_context lp_context;
@@ -70,9 +70,9 @@ index 1e46c9c..982722e 100644
 +    const char* font_dir; /* substitutes for fonts that are not embedded: Liberation fonts, else the      */
 +                          /* platform's (Android: Roboto, NotoSerif, DroidSansMono); NULL = none         */
      size_t cache_budget;  /* bytes of decoded images kept per document; 0 = keep all until trimmed        */
- } lp_context_options;
- 
-@@ -703,10 +704,10 @@ typedef struct lp_font {
+     const char* disk_cache_dir; /* folder (UTF-8) where views keep page images between runs, created if    */
+                           /* missing; NULL = none. Best in a folder the system may clear and does not back up */
+@@ -786,10 +787,10 @@ typedef struct lp_font {
      lp_font_type type;
      int composite;            /* a Type0 font                                                                */
      int embedded;             /* the font program is in the file; always for Type3 fonts                     */

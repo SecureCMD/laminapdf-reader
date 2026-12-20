@@ -44,6 +44,8 @@ typedef struct lpr_canvas_options {
     void* wake_user;
     void (*event)(void* user, lpr_canvas_event event, int value); /* UI thread; may be null           */
     void* event_user;
+    const char* disk_cache_dir; /* folder (UTF-8) for tiles kept between runs; null = no disk cache    */
+    uint64_t disk_cache_limit;  /* bytes of disk cache (LRU per document); 0 = 256 MiB                 */
 } lpr_canvas_options;
 
 void lpr_canvas_options_init(lpr_canvas_options* options);
@@ -181,6 +183,7 @@ typedef struct lpr_canvas_stats {
     int full_refreshes;     /* of which full refreshes (e-paper)                                        */
     float settle_ms_last;   /* e-paper: from the end of input to the final frame, last time             */
     int load_percent;       /* progress of the current page load, 0..100 (0 when none)                  */
+    int tiles_from_disk;    /* tiles read from the disk cache in the current document                   */
 } lpr_canvas_stats;
 
 void lpr_canvas_stats_init(lpr_canvas_stats* stats);

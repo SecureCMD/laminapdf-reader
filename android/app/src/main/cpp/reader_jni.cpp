@@ -69,6 +69,8 @@ extern "C" {
 
 JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIEnv* env, jobject self, jfloat density,
                                                                             jlong cacheBytes) {
+                                                                            jlong pageCacheBytes, jstring cacheDir,
+                                                                            jlong cacheLimit) {
     auto* b = new Bridge;
     env->GetJavaVM(&b->vm);
     b->listener = env->NewGlobalRef(self);
@@ -89,7 +91,11 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
     o.wake_user = b;
     o.event = event;
     o.event_user = b;
+    const char* cacheDirUtf = cacheDir ? env->GetStringUTFChars(cacheDir, nullptr) : nullptr;
+    o.disk_cache_dir = cacheDirUtf;
+    o.disk_cache_limit = cacheLimit > 0 ? uint64_t(cacheLimit) : 0;
     lpr_canvas_create(b->core, &o, &b->canvas);
+    if (cacheDirUtf) env->ReleaseStringUTFChars(cacheDir, cacheDirUtf);
     return reinterpret_cast<jlong>(b);
 }
 
@@ -297,7 +303,8 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeStats(JNIEnv
                         float(s.full_refreshes),
                         s.settle_ms_last};
                         float(s.pages_indexed),
-                        float(s.load_percent)};
+                        float(s.load_percent),
+                        float(s.tiles_from_disk)};
     const jsize n = jsize(sizeof v / sizeof v[0]);
     if (env->GetArrayLength(out) >= n) env->SetFloatArrayRegion(out, 0, n, v);
 }

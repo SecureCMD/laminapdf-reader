@@ -18,11 +18,16 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
 
 #include "tiles.h"
+
+namespace lamina::capi {
+class DiskCache;
+}
 
 namespace lpr::canvas {
 
@@ -39,7 +44,9 @@ struct PageSpec {
 
 class Scheduler {
 public:
-    Scheduler(int threads, int tileSize, std::function<void()> wake);
+    // diskCacheDir: folder for rendered tiles kept between runs (empty = none); diskCacheLimit 0 = 256 MiB.
+    Scheduler(int threads, int tileSize, std::function<void()> wake, std::string diskCacheDir = {},
+              uint64_t diskCacheLimit = 0, double density = 1);
     ~Scheduler();
     Scheduler(const Scheduler&) = delete;
     Scheduler& operator=(const Scheduler&) = delete;
@@ -65,6 +72,7 @@ public:
     int queued() const;
     int rendering() const { return rendering_.load(); }
     int rendered() const { return rendered_.load(); }
+    int tilesFromDisk() const { return tilesFromDisk_.load(); }
     double renderMsAverage() const;
     int pagesLoaded() const;
     int tileSize() const { return tileSize_; }
@@ -82,6 +90,7 @@ private:
     // Called with m_ held; a page dropped from the cache is moved to 'evicted', to be released unlocked.
     std::shared_ptr<PageSlot> slotFor(int index, std::shared_ptr<PageSlot>& evicted);
     void render(const TileKey& key, uint64_t generation);
+    uint64_t cacheKey(const TileKey& key) const;
 
     const int tileSize_;
     std::function<void()> wake_;
@@ -92,8 +101,12 @@ private:
     bool stop_ = false;
     uint64_t generation_ = 0;
     lp_document* doc_ = nullptr;
-    std::vector<PageSpec> pages_;
+    lp_cancel* cancel_ = nullptr;
     std::function<void(int64_t, int64_t)> progress_;
+    std::unique_ptr<lamina::capi::DiskCache> disk_;
+    std::string docId_;  // fingerprint of doc_: the disk cache folder per document
+    double density_ = 1;
+    std::shared_ptr<const std::vector<PageSpec>> pages_;
     std::vector<TileKey> queue_;  // most important first
     size_t queueHead_ = 0;
     std::unordered_set<TileKey, TileKeyHash> inFlight_, done_;
@@ -108,7 +121,7 @@ private:
     uint64_t useClock_ = 0;
     static constexpr size_t kPagesKept = 8;
 
-    std::atomic<int> rendering_{0}, rendered_{0};
+    std::atomic<int> rendering_{0}, rendered_{0}, tilesFromDisk_{0};
     std::atomic<int64_t> renderMicros_{0};
 };
 

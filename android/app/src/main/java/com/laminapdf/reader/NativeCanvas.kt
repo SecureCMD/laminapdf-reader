@@ -14,6 +14,16 @@ package com.laminapdf.reader
 /** cacheBytes: GPU memory for tiles (0 = the canvas default). */
 class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     private var handle: Long = nativeCreate(density, cacheBytes)
+/** cacheBytes: GPU memory for tiles; pageCacheBytes: memory for cached pages (0 = the canvas default);
+ *  diskCacheDir: folder for tiles kept between runs (null = none); diskCacheLimit: bytes (0 = 256 MiB). */
+class NativeCanvas(
+    density: Float,
+    cacheBytes: Long = 0,
+    pageCacheBytes: Long = 0,
+    diskCacheDir: String? = null,
+    diskCacheLimit: Long = 0,
+) {
+    private var handle: Long = nativeCreate(density, cacheBytes, pageCacheBytes, diskCacheDir, diskCacheLimit)
     private val life = Any()
     private val trimmer = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -128,6 +138,13 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
     }
 
     private external fun nativeCreate(density: Float, cacheBytes: Long): Long
+    private external fun nativeCreate(
+        density: Float,
+        cacheBytes: Long,
+        pageCacheBytes: Long,
+        diskCacheDir: String?,
+        diskCacheLimit: Long,
+    ): Long
     private external fun nativeDestroy(handle: Long)
     private external fun nativeOpenFd(handle: Long, fd: Int): Int
     private external fun nativePageCount(handle: Long): Int
@@ -155,7 +172,7 @@ class NativeCanvas(density: Float, cacheBytes: Long = 0) {
         const val STATUS_OK = 0
         const val STATUS_PASSWORD = 4
         const val STATS_SIZE = 19
-        const val STATS_SIZE = 21
+        const val STATS_SIZE = 22
 
         const val DRAW_AGAIN = 1
         const val DRAW_PRESENT = 2

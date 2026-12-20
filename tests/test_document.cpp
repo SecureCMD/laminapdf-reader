@@ -46,7 +46,7 @@ bool isHex64(const char* s) {
 
 TEST_CASE("versions") {
     CHECK(std::strlen(lpr_version_string()) > 0);
-    CHECK_EQ(std::string(lpr_engine_version_string()).rfind("0.4.", 0), size_t(0));
+    CHECK_EQ(std::string(lpr_engine_version_string()).rfind("0.5.", 0), size_t(0));
 }
 
 TEST_CASE("summary of a valid file") {

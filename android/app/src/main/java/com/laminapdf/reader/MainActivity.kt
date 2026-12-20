@@ -162,6 +162,9 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
     val activity = context as? MainActivity
     val density = context.resources.displayMetrics.density
     val canvas = remember { NativeCanvas(density, tileCacheBytes(context)) }
+    val canvas = remember {
+        NativeCanvas(density, tileCacheBytes(context), pageCacheBytes(context), File(context.cacheDir, "tiles").absolutePath)
+    }
     var status by remember { mutableStateOf<Int?>(null) }
     var overlay by remember { mutableStateOf(BuildConfig.DEBUG && !settings.epaper) }
     var view by remember { mutableStateOf<CanvasView?>(null) }
@@ -411,7 +414,7 @@ private fun DeveloperOverlay(canvas: NativeCanvas) {
             text = buildString {
                 appendLine("frame %.1f ms  p95 %.1f".format(s[0], s[1]))
                 appendLine("interval p95 %.1f ms  jank %d/%d".format(s[2], s[4].toInt(), s[3].toInt()))
-                appendLine("tiles %d  %.0f MiB".format(s[5].toInt(), s[6]))
+                appendLine("tiles %d  disk %d  %.0f MiB".format(s[5].toInt(), s[21].toInt(), s[6]))
                 appendLine("queue %d  busy %d  done %d".format(s[7].toInt(), s[8].toInt(), s[9].toInt()))
                 appendLine("render %.1f ms/tile  upload %.1f ms".format(s[10], s[11]))
                 appendLine("pages %d  zoom %.2f  level %d".format(s[12].toInt(), s[13], s[15].toInt()))

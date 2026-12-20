@@ -10,8 +10,8 @@
 +        : doc_(doc), single_(single), progress_(progress), progressUser_(progressUser) {
          if (arr)
              for (const Obj& o : *arr) items_.push_back(&o);
-     }
-@@ -88,15 +90,19 @@
+         join_ = items_.size() > 1;
+@@ -89,15 +91,19 @@
              std::vector<uint8_t> b;
              b.swap(spare_);
              b.clear();
@@ -31,7 +31,7 @@
              }
              ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
              keep_.push_back(std::move(b));
-@@ -119,6 +125,7 @@
+@@ -121,6 +127,7 @@
          b.assign(from, end);
          const size_t at = size_t(p - from);
          fill(b, at + want);
@@ -39,7 +39,7 @@
          if (!pending) {  // nothing points into the old windows any more
              spare_.swap(keep_.back());
              keep_.clear();
-@@ -134,6 +141,13 @@
+@@ -136,6 +143,13 @@
      bool damaged = false;  // a stream's data is damaged
  
  private:
@@ -50,10 +50,35 @@
 +        if (pipeEnd_) done = total;  // the stream ended: whatever it left unread is trailing bytes
 +        progress_(progressUser_, int64_t(done), int64_t(total));
 +    }
-     // Appends pieces to b until it holds 'want' bytes or the stream ends (then with the separating space).
+     // Appends pieces to b until it holds 'want' bytes or the contents end (each stream followed by the
+     // separating space).
      void fill(std::vector<uint8_t>& b, size_t want) {
-         while (b.size() < want && partial()) {
-@@ -156,6 +170,8 @@
+@@ -147,6 +161,8 @@
+                     missing = true;
+                     continue;
+                 }
++                const int64_t streamTotal = int64_t(so.s->len);
++                if (progress_) progress_(progressUser_, 0, streamTotal);
+                 if (so.s->len >= kPipeMin && (pipe_ = InflatePipe::open(doc_, so.s))) continue;
+                 const size_t at = b.size();
+                 bool dmg = false;
+@@ -160,6 +176,7 @@
+                 }
+                 b.push_back('\n');
+                 bytes += b.size() - at;
++                if (progress_) progress_(progressUser_, streamTotal, streamTotal);
+                 continue;
+             }
+             const size_t at = b.size();
+@@ -171,6 +188,7 @@
+                 pipeEnd_ = true;
+                 b.push_back('\n');
+                 bytes += 1;
++                reportProgress();  // the stream ended: report it complete before the next one starts
+             }
+         }
+     }
+@@ -181,6 +199,8 @@
  
      Document& doc_;
      const Stream* single_;
@@ -62,7 +87,7 @@
      std::vector<const Obj*> items_;
      size_t i_ = 0;
      std::vector<std::vector<uint8_t>> keep_;
-@@ -306,7 +322,8 @@
+@@ -350,7 +370,8 @@
              return;
          }
          // One stream at a time, never the whole page contents at once (a map page can hold 90 MB of them).
@@ -72,7 +97,7 @@
          const uint8_t* p = nullptr;
          size_t n = 0;
          if (chain.next(p, n, false)) {
-@@ -547,14 +564,98 @@
+@@ -591,14 +612,98 @@
          c.pts.push_back(float(m.b * x + m.d * y + m.f));
      }
  
@@ -171,7 +196,7 @@
          uint32_t v0 = uint32_t(dl.verbs.size()), p0 = uint32_t(dl.pts.size() / 2);
          dl.verbs.insert(dl.verbs.end(), c.verbs.begin(), c.verbs.end());
          dl.pts.insert(dl.pts.end(), c.pts.begin(), c.pts.end());
-@@ -607,6 +708,7 @@
+@@ -652,6 +757,7 @@
      }
  
      void popClips(Ctx& c, int toDepth) {
@@ -179,7 +204,7 @@
          DL& dl = out_.dls[c.dl];
          while (c.gs.clipDepth > toDepth) {
              Cmd cmd{Op::ClipPop, 0, 0, 0, 0, 0, 0, {32767, 32767, -32768, -32768}};
-@@ -694,6 +796,7 @@
+@@ -739,6 +845,7 @@
  
      // Interprets the cells of the tiling patterns met so far, and of those they use in turn.
      void drainTiles() {
@@ -187,7 +212,7 @@
          for (size_t i = 0; i < pendingTiles_.size(); ++i) {
              PendingTile t = std::move(pendingTiles_[i]);
              std::vector<uint64_t> forms = std::move(activeForms_);
-@@ -1552,6 +1655,7 @@
+@@ -1652,6 +1759,7 @@
      }
  
      void inlineImage(Ctx& c, const uint8_t*& p, const uint8_t* end) {
@@ -195,7 +220,7 @@
          Parser ps{p, end, &tmp_};
          const uint8_t* dictBeg = p;
          const uint8_t* dictEnd = p;
-@@ -1926,6 +2030,7 @@
+@@ -2028,6 +2136,7 @@
                  uint32_t k = 0;
                  for (size_t i = 0; i < len; ++i) k |= uint32_t(s[i]) << (8 * i);
                  if (k == K("BI")) {
@@ -203,7 +228,7 @@
                      // the whole inline image (up to EI) must be in the window
                      while (kWindow && win && !hasEI(p, end)) {
                          const auto w = chain->refill(tok, p, end, size_t(end - p) * 2 + ContentChain::kPiece, true);
-@@ -2001,6 +2106,7 @@
+@@ -2103,6 +2212,7 @@
                  end = np + nn;
              }
          }
@@ -211,7 +236,7 @@
          if ((nops_ > 0 || !arr_.empty()) && !cancelled_) problem(kProblemSyntax);  // operands without an operator
          // unwind
          while (!c.stack.empty()) {
-@@ -2015,6 +2121,8 @@
+@@ -2117,6 +2227,8 @@
      // Inlined into the lexer loops: one call per operator otherwise shows on slower cores.
      LAMINA_ALWAYS_INLINE void exec(Ctx& c, uint32_t k) {
          out_.st.ops++;
@@ -235,7 +260,7 @@
  // Returns false when opt.cancel stopped it (the display list is then incomplete).
 --- a/core/displaylist/display_list.h
 +++ b/core/displaylist/display_list.h
-@@ -36,7 +36,7 @@
+@@ -37,7 +37,7 @@
  
  enum class Verb : uint8_t { Move, Line, Cubic, Close };
  
@@ -244,7 +269,7 @@
  
  enum : uint8_t {
      kFill = 1,
-@@ -166,8 +166,10 @@
+@@ -185,8 +185,10 @@
      uint8_t flags;
      uint16_t ocg;     // optional content group index (0 = none)
      uint32_t paint;   // index into paints
@@ -257,7 +282,7 @@
      uint32_t c;       // Path/Clip: first point   | Glyphs: first float of the run in DL::glyphPos (see there)
      int16_t bb[4];    // bbox x0, y0, x1, y1 in the DL's box frame, rounded outwards (DL::box / DL::setBox)
  };
-@@ -191,6 +193,7 @@
+@@ -210,6 +212,7 @@
      Vec<uint8_t> verbs;
      Vec<float> pts;  // x,y pairs
      Vec<uint8_t> geom;  // compact geometry: per path origin, verb runs, zigzag-varint point deltas
@@ -265,7 +290,7 @@
      float gq = 0;               // compact quantum (DL units); 0 = raw encoding
      bool gExactF = false;       // all coordinates < 2^24 quanta: float math is exact
      int32_t gox = 0, goy = 0;   // compact origin of the DL, in quanta
-@@ -231,8 +234,8 @@
+@@ -253,8 +256,8 @@
      Vec<Mat> mats;
      // Memory in use: the vectors take system pages, where capacity beyond the size is never touched.
      size_t bytes() const {
@@ -278,22 +303,22 @@
  
 --- a/core/raster/raster.cpp
 +++ b/core/raster/raster.cpp
-@@ -471,7 +471,7 @@
+@@ -488,7 +488,7 @@
      // ---- command dispatch -------------------------------------------------------------------
      void cmd(const DL& d, const Cmd& c, const Mat& M, float sc, int depth, bool test) {
          if (c.op != Op::ClipPush && c.op != Op::ClipPop && pd_.hidden(c, opt_.ocgHidden)) return;  // clips keep the stack balanced
 -        if (c.op == Op::Path || c.op == Op::Glyphs || c.op == Op::Image || c.op == Op::Shading) {
 +        if (c.op == Op::Path || c.op == Op::Segments || c.op == Op::Glyphs || c.op == Op::Image || c.op == Op::Shading) {
-             mode_ = c.paint < pd_.paints.size() ? pd_.paints[c.paint].blend : 0;
+             mode_ = c.paint < (*paints_).size() ? (*paints_)[c.paint].blend : 0;
              updateSimple();
          }
-@@ -486,6 +486,16 @@
+@@ -503,6 +503,16 @@
                  path(d, c, M, sc);
                  break;
              }
 +            case Op::Segments: {
 +                if (test && validBox(d.box(c))) {
-+                    const Paint& p = pd_.paints[c.paint];
++                    const Paint& p = (*paints_)[c.paint];
 +                    float pad = (c.flags & kStroke) ? std::max(p.width * sc, 1.f) * 0.5f + 1 : 1;
 +                    DevBox b = xfBox(M, d.box(c));
 +                    if (b.y1 + pad <= Y0_ || b.y0 - pad >= Y1_ || b.x1 + pad <= 0 || b.x0 - pad >= W_) return;
@@ -304,14 +329,14 @@
              case Op::ClipPush: pushClip(d, c, M); break;
              case Op::ClipPop:
                  if (clips_.size() > 1) clips_.pop_back();
-@@ -1112,6 +1122,65 @@
+@@ -1170,6 +1180,65 @@
          }
      }
  
 +    // A run of solid two-point strokes with one paint (Op::Segments): stroked directly, without decoding a
 +    // path or flattening a polyline, all edges of the run in one coverage pass and one composite.
 +    void segments(const DL& d, const Cmd& c, const Mat& M, float sc) {
-+        const Paint& p = pd_.paints[c.paint];
++        const Paint& p = (*paints_)[c.paint];
 +        if (!(p.stroke >> 24)) return;
 +        if (clips_.back().x0 >= clips_.back().x1 || clips_.back().y0 >= clips_.back().y1) return;
 +        ensureMask(int(clips_.size()) - 1);
@@ -370,36 +395,36 @@
      // Strokes thinner than a pixel are drawn one pixel wide and opaque, as other viewers do, so that fine lines
      // of drawings stay visible. When a path packs its lines closer than about a pixel, that would cover its
      // whole area with the line colour and hide everything below; there the opacity falls back towards the
-@@ -2053,7 +2122,7 @@
+@@ -2153,7 +2222,7 @@
                      if (c.b < pd_.dls.size() && std::find(dls.begin(), dls.end(), c.b) == dls.end()) dls.push_back(c.b);
                      continue;
                  }
 -                if (c.op != Op::Path && c.op != Op::Glyphs) continue;
 +                if (c.op != Op::Path && c.op != Op::Segments && c.op != Op::Glyphs) continue;
-                 if (c.paint >= pd_.paints.size()) continue;
-                 const Paint& p = pd_.paints[c.paint];
+                 if (c.paint >= (*paints_).size()) continue;
+                 const Paint& p = (*paints_)[c.paint];
                  for (uint16_t r : {p.fillShade, p.strokeShade})
-@@ -2106,7 +2175,7 @@
+@@ -2206,7 +2275,7 @@
          int mode = -2;  // nothing painted yet
          for (const Cmd& c : pd_.dls[dl].cmds) {
              int m;
 -            if (c.op == Op::Path || c.op == Op::Glyphs || c.op == Op::Image || c.op == Op::Shading) {
 +            if (c.op == Op::Path || c.op == Op::Segments || c.op == Op::Glyphs || c.op == Op::Image || c.op == Op::Shading) {
-                 m = c.paint < pd_.paints.size() ? int(pd_.paints[c.paint].blend) : int(kBlendNormal);
+                 m = c.paint < (*paints_).size() ? int((*paints_)[c.paint].blend) : int(kBlendNormal);
              } else if (c.op == Op::Instance && c.b < pd_.dls.size()) {
-                 const GroupInfo* g = (c.flags & kGroup) && c.paint > 0 && c.paint <= pd_.groups.size() ? &pd_.groups[c.paint - 1] : nullptr;
-@@ -2593,8 +2662,8 @@
+                 const GroupInfo* g = (c.flags & kGroup) && c.paint > 0 && c.paint <= (*groups_).size() ? &(*groups_)[c.paint - 1] : nullptr;
+@@ -2700,8 +2769,8 @@
          bool r = false;
          if (depth < 16)
              for (const Cmd& c : pd_.dls[dl].cmds) {
--                if ((c.op == Op::Path || c.op == Op::Glyphs || c.op == Op::Image || c.op == Op::Shading) && c.paint < pd_.paints.size() &&
--                    pd_.paints[c.paint].blend != kBlendNormal) { r = true; break; }
+-                if ((c.op == Op::Path || c.op == Op::Glyphs || c.op == Op::Image || c.op == Op::Shading) && c.paint < (*paints_).size() &&
+-                    (*paints_)[c.paint].blend != kBlendNormal) { r = true; break; }
 +                if ((c.op == Op::Path || c.op == Op::Segments || c.op == Op::Glyphs || c.op == Op::Image || c.op == Op::Shading) &&
-+                    c.paint < pd_.paints.size() && pd_.paints[c.paint].blend != kBlendNormal) { r = true; break; }
++                    c.paint < (*paints_).size() && (*paints_)[c.paint].blend != kBlendNormal) { r = true; break; }
                  if (c.op == Op::Instance) {
-                     if ((c.flags & kGroup) && c.paint > 0 && c.paint <= pd_.groups.size() && pd_.groups[c.paint - 1].blend != kBlendNormal) { r = true; break; }
+                     if ((c.flags & kGroup) && c.paint > 0 && c.paint <= (*groups_).size() && (*groups_)[c.paint - 1].blend != kBlendNormal) { r = true; break; }
                      if (blendInside(c.b, depth + 1)) { r = true; break; }
-@@ -2928,10 +2997,14 @@
+@@ -3056,10 +3125,14 @@
              if (!open.empty()) { ix.popOf[open.back()] = i; open.pop_back(); }
              continue;
          }
@@ -415,8 +440,8 @@
 +                        : 0.f;
          int cx0 = cellOf((d.box(c)[0] - pad - ix.x0) / ix.cw, ix.g), cx1 = cellOf((d.box(c)[2] + pad - ix.x0) / ix.cw, ix.g);
          int cy0 = cellOf((d.box(c)[1] - pad - ix.y0) / ix.ch, ix.g), cy1 = cellOf((d.box(c)[3] + pad - ix.y0) / ix.ch, ix.g);
-         for (int y = cy0; y <= cy1; ++y)
-@@ -3067,12 +3140,15 @@
+         if (size_t(cx1 - cx0 + 1) * size_t(cy1 - cy0 + 1) * 4 > size_t(ix.g) * size_t(ix.g)) {  // a large part of the page
+@@ -3199,12 +3272,15 @@
              for (auto& b : bins) b.push_back(i);
              continue;
          }
@@ -436,7 +461,7 @@
              if (!(pad < 1e7f)) pad = 1e7f;  // NaN / huge stroke widths
 --- a/core/syntax/filters.h
 +++ b/core/syntax/filters.h
-@@ -37,7 +37,8 @@
+@@ -40,7 +40,8 @@
  // whole output; onPiece returns false to stop. Damaged data ends the output where it breaks, as flateDecode.
  // Returns the number of bytes delivered.
  size_t flateChunks(const uint8_t* in, size_t n, size_t piece,
@@ -448,7 +473,7 @@
  // 'chunk' 0) or not plainly zlib-wrapped: flateChunks then does the work. 'chunk' (compressed bytes each thread
 --- a/core/syntax/filters.cpp
 +++ b/core/syntax/filters.cpp
-@@ -313,10 +313,12 @@
+@@ -337,10 +337,12 @@
  }
  
  size_t flateChunks(const uint8_t* in, size_t n, size_t piece,
@@ -462,7 +487,7 @@
      z_stream zs{};
      if (inflateStart(zs, in, n) != Z_OK) return 0;
      for (;;) {
-@@ -330,6 +332,7 @@
+@@ -354,6 +356,7 @@
          zs.next_out = buf.data() + have;
          zs.avail_out = uInt(piece - have);
          const int ret = inflate(&zs, Z_NO_FLUSH);
@@ -528,7 +553,7 @@
      std::deque<std::vector<uint8_t>> ready_;
 --- a/capi/laminapdf.cpp
 +++ b/capi/laminapdf.cpp
-@@ -556,6 +556,8 @@
+@@ -862,6 +862,8 @@
          io.formsOnly = o && o->annotations == LP_ANNOTS_FORMS;
          io.intent = pg->intent;
          io.cancel = o && o->cancel ? &o->cancel->fired : nullptr;
@@ -539,7 +564,7 @@
              io.text = pg->sink.get();
 --- a/include/laminapdf/laminapdf.h
 +++ b/include/laminapdf/laminapdf.h
-@@ -217,6 +217,10 @@
+@@ -275,6 +275,10 @@
      int text;          /* collect the page's text for lp_page_text; default 1                              */
      int intent;        /* lp_intent; default LP_INTENT_VIEW. Also the layer visibility of renders without */
                         /* lp_render_params.layers, of the page's text and of its images                   */

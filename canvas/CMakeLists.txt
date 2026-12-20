@@ -12,7 +12,8 @@ add_library(lpr_canvas STATIC
   src/camera.cpp src/canvas.cpp src/layout.cpp src/scheduler.cpp src/tiles.cpp)
 add_library(LaminaPDFReader::canvas ALIAS lpr_canvas)
 target_include_directories(lpr_canvas PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
-                                      PRIVATE ${PROJECT_SOURCE_DIR}/core/src)
+                                      PRIVATE ${PROJECT_SOURCE_DIR}/core/src
+                                              ${PROJECT_SOURCE_DIR}/external/laminapdf/capi)
 target_link_libraries(lpr_canvas PUBLIC LaminaPDFReader::core)
 find_package(Threads REQUIRED)
 target_link_libraries(lpr_canvas PRIVATE Threads::Threads)

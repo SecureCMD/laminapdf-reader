@@ -267,6 +267,7 @@ void publishStats(lpr_canvas* c, float frameMs) {
     s.full_refreshes = c->fullRefreshes;
     s.settle_ms_last = c->settleMsLast;
     s.load_percent = c->loadPercent.load(std::memory_order_relaxed);
+    s.tiles_from_disk = c->scheduler->tilesFromDisk();
     std::lock_guard<std::mutex> lock(c->statsMutex);
     c->published = s;
 }
@@ -532,9 +533,14 @@ lpr_status lpr_canvas_create(lpr_core* core, const lpr_canvas_options* options, 
     lpr_canvas_display_init(&c->display);
     auto wake = c->options.wake;
     void* user = c->options.wake_user;
-    c->scheduler = std::make_unique<Scheduler>(c->options.threads, c->options.tile_size, [wake, user] {
-        if (wake) wake(user);
-    });
+    c->scheduler = std::make_unique<Scheduler>(
+        c->options.threads, c->options.tile_size,
+        [wake, user] {
+            if (wake) wake(user);
+        },
+        c->options.disk_cache_dir ? c->options.disk_cache_dir : "", c->options.disk_cache_limit,
+        double(c->options.density));
+    c->scheduler->setPageCacheBudget(c->options.page_cache_bytes);
     c->scheduler->setProgress([c](int64_t done, int64_t total) {
         if (total <= 0) return;
         const int64_t pct = std::clamp<int64_t>(done * 100 / total, 0, 100);
@@ -916,16 +922,25 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         }
     }
     for (auto& [d, k] : pre) wanted.push_back(k);
-    // Mark cached tiles that are wanted as used, so that eviction keeps them; ask only for the rest, once each.
+    // Mark cached tiles on screen as used, so that eviction keeps them; prefetched ones stay older so
+    // that the budget wins over prefetch. Ask only for the missing ones, once each. Prefetch is asked
+    // only while its tiles fit in the cache: past the budget they would be evicted and asked again
+    // every frame (with the disk cache, re-read every frame).
     std::vector<TileKey> missing;
     std::unordered_set<TileKey, TileKeyHash> seen;
-    for (const TileKey& k : wanted) {
+    const size_t shownCount = wanted.size() - pre.size();
+    const int64_t tileBytes = int64_t(T) * T * 4;  // the texture's pixels (the bleed is dropped on upload)
+    int64_t needBytes = c->gpuBytes;
+    for (size_t wi = 0; wi < wanted.size(); ++wi) {
+        const TileKey& k = wanted[wi];
         if (!seen.insert(k).second) continue;
         auto it = c->gpu.find(k);
-        if (it != c->gpu.end())
-            it->second.lastFrame = c->frame;
-        else
+        if (it != c->gpu.end()) {
+            if (wi < shownCount) it->second.lastFrame = c->frame;
+        } else if (wi < shownCount || needBytes + tileBytes <= c->options.cache_bytes) {
             missing.push_back(k);
+            needBytes += tileBytes;
+        }
     }
     if (c->gpuTrimWanted.exchange(false)) {
         // Memory pressure: only the screen's tiles stay on the GPU; prefetch comes again when needed.

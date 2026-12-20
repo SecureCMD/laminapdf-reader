@@ -9,6 +9,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+
+#include "disk_cache.h"
 
 #if defined(__linux__)
 #include <sys/resource.h>
@@ -25,8 +28,17 @@ void progressTrampoline(void* user, int64_t done, int64_t total) {
 }
 }  // namespace
 
-Scheduler::Scheduler(int threads, int tileSize, std::function<void()> wake)
-    : tileSize_(tileSize), wake_(std::move(wake)) {
+Scheduler::Scheduler(int threads, int tileSize, std::function<void()> wake, std::string diskCacheDir,
+                     uint64_t diskCacheLimit, double density)
+    : tileSize_(tileSize), wake_(std::move(wake)), density_(density > 0 ? density : 1.0) {
+    if (!diskCacheDir.empty()) {
+        try {
+            disk_ = std::make_unique<lamina::capi::DiskCache>(diskCacheDir,
+                                                              diskCacheLimit ? diskCacheLimit : (uint64_t(256) << 20));
+        } catch (...) {
+            disk_.reset();  // an unusable cache folder only loses the cache, not the reader
+        }
+    }
     threads = std::max(1, threads);
     for (int i = 0; i < threads; ++i) threads_.emplace_back([this] { worker(); });
 }
@@ -41,6 +53,8 @@ Scheduler::~Scheduler() {
 }
 
 void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages) {
+    char fp[65] = {};
+    if (doc && lp_document_fingerprint(doc, fp) != LP_OK) fp[0] = 0;
     std::unique_lock<std::mutex> lock(m_);
     ++generation_;
     queue_.clear();
@@ -51,10 +65,12 @@ void Scheduler::setDocument(lp_document* doc, std::vector<PageSpec> pages) {
     completedBytes_ = 0;
     std::map<int, CachedPage> oldPages;
     oldPages.swap(pageCache_);  // closed below, after the lock is released
+        tilesFromDisk_ = 0;
     lock.unlock();
     oldPages.clear();
     lock.lock();
     doc_ = doc;
+    docId_ = doc ? fp : "";
     pages_ = std::move(pages);
     rendered_ = 0;
     renderMicros_ = 0;
@@ -206,11 +222,25 @@ void Scheduler::worker() {
     }
 }
 
+uint64_t Scheduler::cacheKey(const TileKey& key) const {
+    // Everything that changes the tile's pixels: page, level, grid cell, tile edge and density.
+    char buf[128];
+    const int n = std::snprintf(buf, sizeof buf, "%d|%d|%d|%d|%d|%.17g", key.page, key.level, key.tx, key.ty,
+                                tileSize_, density_);
+    uint64_t h = 14695981039346656037ull;  // FNV-1a
+    for (int i = 0; i < n && i < int(sizeof buf) - 1; ++i) {
+        h ^= uint8_t(buf[i]);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
 void Scheduler::render(const TileKey& key, uint64_t generation) {
     const auto start = std::chrono::steady_clock::now();
     std::shared_ptr<PageSlot> slot, evicted;
     lp_document* doc;
     PageSpec spec;
+    std::string docId;
     std::function<void(int64_t, int64_t)> progress;
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -219,22 +249,15 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
         doc = doc_;
         spec = pages_[size_t(key.page)];
         progress = progress_;
+        docId = docId_;
+        spec = (*pages_)[size_t(key.page)];
     }
     evicted.reset();
-    lp_page* page;
-    {
-        std::lock_guard<std::mutex> lock(slot->m);
-        if (!slot->page && !slot->failed) {
-            lp_load_options lo;
-            lp_load_options_init(&lo);
             if (lp_page_load(doc, key.page, &lo, &slot->page) != LP_OK) slot->failed = true;
             if (progress) {
                 lo.progress = progressTrampoline;
                 lo.progress_user = &progress;
             }
-        }
-        page = slot->page;
-    }
 
     const PageGrid grid = pageGrid(spec.box, spec.width, spec.height, key.level, tileSize_);
     RenderedTile out;
@@ -242,14 +265,41 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
     canvas::tileSize(grid, key.tx, key.ty, tileSize_, &out.width, &out.height);
     if (out.width <= 0 || out.height <= 0) return;
     out.pixels.assign(size_t(out.width) * size_t(out.height) * 4, 0xFF);  // white, as the background
-    if (page) {
-        lp_render_params rp;
-        lp_render_params_init(&rp);
-        tileMatrix(spec.box, grid, key.tx, key.ty, tileSize_, rp.matrix);
-        rp.background = 0xFFFFFFFFu;
-        rp.threads = 1;
-        lp_bitmap bm{out.pixels.data(), out.width, out.height, size_t(out.width) * 4, LP_PIXEL_NATIVE};
-        lp_page_render(page, &rp, &bm);
+    const uint64_t ck = cacheKey(key);
+    // A tile already on disk needs neither the page nor a render: this is what makes a reopen instant.
+    bool fromDisk = disk_ && !docId.empty() &&
+                    disk_->get(docId, 's', ck, out.width, out.height, LP_PIXEL_NATIVE, out.pixels.data());
+    if (!fromDisk) {
+        lp_page* page = nullptr;
+        lp_status loadStatus = LP_OK;
+        {
+            std::lock_guard<std::mutex> lock(slot->m);
+            if (!slot->page && !slot->failed) {
+                lp_load_options lo;
+                lp_load_options_init(&lo);
+                lo.text = 0;  // the render path never reads the page's text
+                lo.cancel = cancel;
+                if (progress) {
+                    lo.progress = progressTrampoline;
+                    lo.progress_user = &progress;
+                }
+                loadStatus = lp_page_load(doc, key.page, &lo, &slot->page);
+                if (loadStatus != LP_OK && loadStatus != LP_ERR_CANCELLED) slot->failed = true;
+            }
+            page = slot->page;
+        }
+        if (loadStatus == LP_ERR_CANCELLED) return;  // the document is going away: drop the tile quietly
+        if (page) {
+            lp_render_params rp;
+            lp_render_params_init(&rp);
+            tileMatrix(spec.box, grid, key.tx, key.ty, tileSize_, rp.matrix);
+            rp.background = 0xFFFFFFFFu;
+            rp.threads = 1;
+            rp.cancel = cancel;
+            lp_bitmap bm{out.pixels.data(), out.width, out.height, size_t(out.width) * 4, LP_PIXEL_NATIVE};
+            if (lp_page_render(page, &rp, &bm) == LP_ERR_CANCELLED) return;
+        }
+        if (disk_ && !docId.empty()) disk_->put(docId, 's', ck, out.width, out.height, LP_PIXEL_NATIVE, out.pixels);
     }
     const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
     {
@@ -259,6 +309,7 @@ void Scheduler::render(const TileKey& key, uint64_t generation) {
         completedBytes_ += out.pixels.size();
         completed_.push_back(std::move(out));
     }
+    if (fromDisk) ++tilesFromDisk_;
     renderMicros_ += micros.count();
     ++rendered_;
     if (wake_) wake_();
