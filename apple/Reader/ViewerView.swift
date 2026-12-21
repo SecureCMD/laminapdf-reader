@@ -229,19 +229,26 @@ struct ViewerView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 16) {
-            Button { model.close() } label: { Text("‹ Library") }
+        // On compact width (iPhone) the text buttons become their icons (board F04) so the title has room.
+        HStack(spacing: docked ? 16 : 14) {
+            Button { model.close() } label: {
+                if docked { Text("‹ Library") } else { Image(systemName: "chevron.left") }
+            }
+            .accessibilityLabel("Library")
             if doc.outline != nil {
                 Button {
                     if let outline = doc.outline { section = doc.canvas.currentSection(outline) }
                     comments.open = false
                     withAnimation(.easeOut(duration: 0.2)) { sidebar.toggle() }
-                } label: { Text("Contents") }
+                } label: {
+                    if docked { Text("Contents") } else { Image(systemName: "list.bullet.indent") }
+                }
+                .accessibilityLabel("Contents")
             }
             Spacer()
             VStack(spacing: 0) {
                 Text(doc.title).font(.headline).lineLimit(1)
-                Text("\(doc.pageCount) pages").font(.caption).foregroundStyle(.secondary)
+                Text(doc.pageCount == 1 ? "1 page" : "\(doc.pageCount) pages").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Button {
@@ -270,7 +277,7 @@ struct ViewerView: View {
             } label: { Image(systemName: "magnifyingglass") }
                 .keyboardShortcut("f", modifiers: .command)
                 .accessibilityLabel("Search")
-            Menu("View") {
+            Menu {
                 Picker("Pages", selection: spreadsChoice) {
                     Text("One page").tag(PageLayout.Spreads.single.rawValue)
                     Text("Two pages").tag(PageLayout.Spreads.pairs.rawValue)
@@ -286,7 +293,10 @@ struct ViewerView: View {
                     Text("Sepia pages").tag(PageLook.sepia.rawValue)
                     Text("Night pages").tag(PageLook.night.rawValue)
                 }
+            } label: {
+                if docked { Text("View") } else { Image(systemName: "rectangle.split.1x2") }
             }
+            .accessibilityLabel("View")
             // Control-Option-N: night pages on or off (hidden; the menu shows the choice).
             Button("") {
                 pageLook = pageLook == PageLook.night.rawValue ? PageLook.normal.rawValue : PageLook.night.rawValue
@@ -295,9 +305,12 @@ struct ViewerView: View {
             .frame(width: 0, height: 0)
             .opacity(0)
             .accessibilityHidden(true)
-            Button("Fit") { doc.canvas.fit() }
+            Button { doc.canvas.fit() } label: {
+                if docked { Text("Fit") } else { Image(systemName: "arrow.left.and.right") }
+            }
+            .accessibilityLabel("Fit")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, docked ? 16 : 12)
         .frame(height: 52)
     }
 
@@ -333,62 +346,102 @@ struct ViewerView: View {
         }
     }
 
+    /// The pen bar: one row on regular width; on compact width (iPhone) the tools and actions on the first row
+    /// and the colours and widths on a second, so everything stays on screen.
     private var inkBar: some View {
-        HStack(spacing: 14) {
-            Picker("Tool", selection: Binding(get: { tool }, set: { tool = $0; applyTool() })) {
+        Group {
+            if docked {
+                HStack(spacing: 14) {
+                    toolPicker
+                    inkStyle
+                    Spacer(minLength: 0)
+                    inkActions
+                }
+                .frame(height: 48)
+            } else {
+                VStack(spacing: 2) {
+                    HStack(spacing: 14) {
+                        toolPicker
+                        Spacer(minLength: 0)
+                        inkActions
+                    }
+                    .frame(height: 44)
+                    if tool != .eraser {
+                        HStack(spacing: 6) {
+                            inkStyle
+                            Spacer(minLength: 0)
+                        }
+                        .frame(height: 40)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, docked ? 16 : 12)
+    }
+
+    private var toolPicker: some View {
+        Picker("Tool", selection: Binding(get: { tool }, set: { tool = $0; applyTool() })) {
+            if docked {
                 Text("Pen").tag(NativeCanvas.Tool.pen)
                 Text("Highlighter").tag(NativeCanvas.Tool.highlighter)
                 Text("Eraser").tag(NativeCanvas.Tool.eraser)
+            } else {
+                Image(systemName: "pencil.tip").accessibilityLabel("Pen").tag(NativeCanvas.Tool.pen)
+                Image(systemName: "highlighter").accessibilityLabel("Highlighter").tag(NativeCanvas.Tool.highlighter)
+                Image(systemName: "eraser").accessibilityLabel("Eraser").tag(NativeCanvas.Tool.eraser)
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
-            if tool != .eraser {
-                let highlighter = tool == .highlighter
-                let colors = highlighter ? Self.highlighterColors : Self.penColors
-                let names = highlighter ? Self.highlighterColorNames : Self.penColorNames
-                let chosen = highlighter ? highlighterColor : penColor
-                ForEach(colors.indices, id: \.self) { i in
-                    Button {
-                        if highlighter { highlighterColor = colors[i] } else { penColor = colors[i] }
-                        applyTool()
-                    } label: {
-                        Circle().fill(Color(uiColor: Palette.rgb(UInt32(colors[i]))))
-                            .frame(width: chosen == colors[i] ? 28 : 22, height: chosen == colors[i] ? 28 : 22)
-                            .overlay(Circle().stroke(chosen == colors[i] ? Color.accentColor : Color.secondary,
-                                                     lineWidth: chosen == colors[i] ? 3 : 1))
-                            .frame(width: 36, height: 36)
-                    }
-                    .accessibilityLabel(names[i])
-                    .accessibilityAddTraits(chosen == colors[i] ? .isSelected : [])
-                }
-                let width = highlighter ? highlighterWidth : penWidth
-                ForEach(0..<3, id: \.self) { i in
-                    Button {
-                        if highlighter { highlighterWidth = i } else { penWidth = i }
-                        applyTool()
-                    } label: {
-                        Circle().fill(width == i ? Color.accentColor : Color.secondary)
-                            .frame(width: CGFloat(6 + 5 * i), height: CGFloat(6 + 5 * i))
-                            .frame(width: 32, height: 36)
-                    }
-                    .accessibilityLabel(["Thin", "Medium", "Thick"][i])
-                    .accessibilityAddTraits(width == i ? .isSelected : [])
-                }
-            }
-            Spacer(minLength: 0)
-            Button { doc.canvas.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                .disabled(doc.editState & NativeCanvas.canUndo == 0)
-                .accessibilityLabel("Undo")
-            Button { doc.canvas.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-                .disabled(doc.editState & NativeCanvas.canRedo == 0)
-                .accessibilityLabel("Redo")
-            Toggle(isOn: $fingerDraws) { Image(systemName: "hand.draw") }
-                .toggleStyle(.button)
-                .accessibilityLabel("Draw with finger")
-            Button("Done") { stopInking() }.bold().fixedSize()
         }
-        .padding(.horizontal, 16)
-        .frame(height: 48)
+        .pickerStyle(.segmented)
+        .fixedSize()
+    }
+
+    @ViewBuilder private var inkStyle: some View {
+        if tool != .eraser {
+            let highlighter = tool == .highlighter
+            let colors = highlighter ? Self.highlighterColors : Self.penColors
+            let names = highlighter ? Self.highlighterColorNames : Self.penColorNames
+            let chosen = highlighter ? highlighterColor : penColor
+            ForEach(colors.indices, id: \.self) { i in
+                Button {
+                    if highlighter { highlighterColor = colors[i] } else { penColor = colors[i] }
+                    applyTool()
+                } label: {
+                    Circle().fill(Color(uiColor: Palette.rgb(UInt32(colors[i]))))
+                        .frame(width: chosen == colors[i] ? 28 : 22, height: chosen == colors[i] ? 28 : 22)
+                        .overlay(Circle().stroke(chosen == colors[i] ? Color.accentColor : Color.secondary,
+                                                 lineWidth: chosen == colors[i] ? 3 : 1))
+                        .frame(width: 36, height: 36)
+                }
+                .accessibilityLabel(names[i])
+                .accessibilityAddTraits(chosen == colors[i] ? .isSelected : [])
+            }
+            let width = highlighter ? highlighterWidth : penWidth
+            ForEach(0..<3, id: \.self) { i in
+                Button {
+                    if highlighter { highlighterWidth = i } else { penWidth = i }
+                    applyTool()
+                } label: {
+                    Circle().fill(width == i ? Color.accentColor : Color.secondary)
+                        .frame(width: CGFloat(6 + 5 * i), height: CGFloat(6 + 5 * i))
+                        .frame(width: 32, height: 36)
+                }
+                .accessibilityLabel(["Thin", "Medium", "Thick"][i])
+                .accessibilityAddTraits(width == i ? .isSelected : [])
+            }
+        }
+    }
+
+    @ViewBuilder private var inkActions: some View {
+        Button { doc.canvas.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+            .disabled(doc.editState & NativeCanvas.canUndo == 0)
+            .accessibilityLabel("Undo")
+        Button { doc.canvas.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+            .disabled(doc.editState & NativeCanvas.canRedo == 0)
+            .accessibilityLabel("Redo")
+        Toggle(isOn: $fingerDraws) { Image(systemName: "hand.draw") }
+            .toggleStyle(.button)
+            .accessibilityLabel("Draw with finger")
+        Button("Done") { stopInking() }.bold().fixedSize()
     }
 
     private func applyDisplay() {
