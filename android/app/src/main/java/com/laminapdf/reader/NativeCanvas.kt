@@ -22,8 +22,9 @@ class NativeCanvas(
     pageCacheBytes: Long = 0,
     diskCacheDir: String? = null,
     diskCacheLimit: Long = 0,
+    tileSize: Int = 0,
 ) {
-    private var handle: Long = nativeCreate(density, cacheBytes, pageCacheBytes, diskCacheDir, diskCacheLimit)
+    private var handle: Long = nativeCreate(density, cacheBytes, pageCacheBytes, diskCacheDir, diskCacheLimit, tileSize)
     private val life = Any()
     private val trimmer = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -199,6 +200,7 @@ class NativeCanvas(
         pageCacheBytes: Long,
         diskCacheDir: String?,
         diskCacheLimit: Long,
+        tileSize: Int,
     ): Long
     private external fun nativeDestroy(handle: Long)
     private external fun nativeOpenFd(handle: Long, fd: Int, password: String?): Int

@@ -107,7 +107,7 @@ extern "C" {
 JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIEnv* env, jobject self, jfloat density,
                                                                             jlong cacheBytes,
                                                                             jlong pageCacheBytes, jstring cacheDir,
-                                                                            jlong cacheLimit) {
+                                                                            jlong cacheLimit, jint tileSize) {
     auto* b = new Bridge;
     env->GetJavaVM(&b->vm);
     b->listener = env->NewGlobalRef(self);
@@ -133,6 +133,7 @@ JNIEXPORT jlong JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeCreate(JNIE
     const char* cacheDirUtf = cacheDir ? env->GetStringUTFChars(cacheDir, nullptr) : nullptr;
     o.disk_cache_dir = cacheDirUtf;
     o.disk_cache_limit = cacheLimit > 0 ? uint64_t(cacheLimit) : 0;
+    o.tile_size = tileSize > 0 ? tileSize : 0;  // 0 = the canvas default (512)
     lpr_canvas_create(b->core, &o, &b->canvas);
     if (cacheDirUtf) env->ReleaseStringUTFChars(cacheDir, cacheDirUtf);
     lp_cancel_create(&b->searchCancel);

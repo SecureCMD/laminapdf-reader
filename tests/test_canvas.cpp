@@ -698,6 +698,70 @@ TEST_CASE("canvas scrolls with a fling and keeps within the cache budget") {
     std::filesystem::remove(path);
 }
 
+TEST_CASE("an explicit tile_size other than 512 drives levels, budget and trim") {
+    const std::string path =
+        writeTemp("lpr_canvas_tile384.pdf", lpr::test::makePdf(30, "T384", 612, 792, "0 g 72 72 200 200 re f"));
+    lpr_core* core = nullptr;
+    lpr_canvas* canvas = nullptr;
+    lpr_core_create(&core);
+    lpr_canvas_options o;
+    lpr_canvas_options_init(&o);
+    o.threads = 2;
+    o.tile_size = 384;
+    o.cache_bytes = int64_t(8) << 20;
+    lpr_canvas_create(core, &o, &canvas);
+    auto rec = std::make_unique<Recorder>();
+    Recorder* r = rec.get();
+    attachBackend(canvas, std::move(rec));
+    CHECK_EQ(lpr_canvas_open_file(canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_resize(canvas, 900, 1200);
+    lpr_canvas_set_paged(canvas, 1);
+    int64_t t = 1'000'000'000;
+    auto settle = [&] {
+        for (int i = 0; i < 200; ++i) {
+            waitIdle(canvas);
+            t += 16'666'667;
+            if (lpr_canvas_draw(canvas, t) & LPR_DRAW_AGAIN) continue;
+            lpr_canvas_stats s;
+            lpr_canvas_stats_init(&s);
+            lpr_canvas_get_stats(canvas, &s);
+            if (s.tiles_queued == 0 && s.tiles_rendering == 0) return;
+        }
+    };
+    settle();
+    int maxSide = 0;
+    for (auto& [id, tex] : r->textures) maxSide = std::max({maxSide, tex.w, tex.h});
+    CHECK(maxSide > 258);
+    CHECK(maxSide <= 386);  // 384 + 1 px bleed per side; not the 256 fixture or 512 default
+    lpr_canvas_stats before;
+    lpr_canvas_stats_init(&before);
+    lpr_canvas_get_stats(canvas, &before);
+    CHECK(before.tiles_cached > 0);
+    CHECK(before.cache_bytes <= (int64_t(8) << 20) + int64_t(2) * 386 * 386 * 4 || before.tiles_cached <= 16);
+    // Zoom to a new level and trim: the new grid renders, stays in budget and trim releases tiles.
+    lpr_canvas_zoom_by(canvas, 2.0f);
+    settle();
+    lpr_canvas_stats zoomed;
+    lpr_canvas_stats_init(&zoomed);
+    lpr_canvas_get_stats(canvas, &zoomed);
+    CHECK(zoomed.tiles_rendered > before.tiles_rendered);
+    CHECK(zoomed.cache_bytes <= (int64_t(16) << 20) || zoomed.tiles_cached <= 40);
+    lpr_canvas_trim(canvas, 1);
+    for (int i = 0; i < 5; ++i) {
+        t += 16'666'667;
+        lpr_canvas_draw(canvas, t);
+    }
+    lpr_canvas_stats after;
+    lpr_canvas_stats_init(&after);
+    lpr_canvas_get_stats(canvas, &after);
+    CHECK(after.cache_bytes <= zoomed.cache_bytes);
+    CHECK(r->destroyed > 0 || after.tiles_cached < zoomed.tiles_cached);
+    lpr_canvas_gpu_detach(canvas, 0);
+    lpr_canvas_destroy(canvas);
+    lpr_core_destroy(core);
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("memory pressure frees what the screen does not show, and the screen comes back") {
     const std::string path =
         writeTemp("lpr_canvas_trim.pdf", lpr::test::makePdf(60, "Trim", 612, 792, "0 g 72 72 200 200 re f"));

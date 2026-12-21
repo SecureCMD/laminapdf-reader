@@ -198,8 +198,12 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
     val activity = context as? MainActivity
     val density = context.resources.displayMetrics.density
     val canvas = remember {
-        NativeCanvas(density, tileCacheBytes(context), pageCacheBytes(context), File(context.cacheDir, "tiles").absolutePath)
-            .also { it.setTapMenu(true) }  // a centre tap shows or hides the reading chrome
+        // tile_size 0 keeps the canvas default of 512 px. Calibrated on the SHIELD (armeabi-v7a, 2 GiB):
+        // cold first tile 256/384/512 = 400-447 / 411-436 / 390-444 ms; tiles 37 / 21 / 13; total render
+        // ~1.9 / 1.9 / 1.8 s; warm reopen first tile 176 ms with 512 and 256 alike. 512 confirmed; the
+        // parameter stays exposed for e-paper or devices where a smaller tile pays off.
+        NativeCanvas(density, tileCacheBytes(context), pageCacheBytes(context), File(context.cacheDir, "tiles").absolutePath,
+            0, 0).also { it.setTapMenu(true) }  // a centre tap shows or hides the reading chrome
     }
     var status by remember { mutableStateOf<Int?>(null) }
     var openStartNs by remember { mutableStateOf(0L) }
