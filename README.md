@@ -15,11 +15,18 @@ Current Android reader capabilities:
   progress indicator, and page loads and tile renders are cancellable.
 - Rendering placeholder with page-load progress while the first tiles arrive.
 - Disk tile cache for near-instant reopen of already rendered views.
-- Search across the document with incremental results, snippets, on-page highlighting and next/previous
-  navigation.
-- Contents sheet with page thumbnails, go-to-page dialog with page labels, and remembered reading
-  position/zoom per document.
-- E-paper mode, debug performance overlay (debug builds), and Android system font fallback for
+- Library home with recently opened documents (covers rendered with the platform PdfRenderer, relative
+  time and saved progress), long-press removal and one-tap reopen at the remembered position.
+- Search across the document with case / whole-word / diacritics options, incremental results, snippets,
+  on-page highlighting of every match on the page and next/previous navigation.
+- Contents sheet with page thumbnails, go-to-page dialog with page labels, bookmarks per document
+  (page, point and zoom) and remembered reading position/zoom per document.
+- Paged reading (single page, or two-page spread in landscape), immersive reading chrome with a floating
+  bar (zoom, fit, progress, bookmark, night mode), continuous scrolling, PDF night mode (shader
+  inversion) and per-document dimming, and light/dark system themes.
+- General settings (always reachable) for e-paper mode (off by default), refresh, text darkness, page
+  mode, page number, night mode and the diagnostics overlay (off by default).
+- Password-protected PDFs with a retrying password dialog; Android system font fallback for
   non-embedded PDF fonts.
 
 ## Repository layout
@@ -44,11 +51,20 @@ git clone --recurse-submodules https://github.com/SecureCMD/laminapdf-reader.git
 
 ## Applying the local engine patches
 
-The reader carries two local patches against the LaminaPDF 0.5.0 submodule:
+The reader carries local patches against the LaminaPDF 0.5.0 submodule (proposed upstream as
+SecureCMD/laminapdf PRs):
 
-- `patches/laminapdf-engine-font-fallback.patch`: Android system font fallback for non-embedded fonts.
-- `patches/laminapdf-engine-segments-progress.patch`: 2-point stroke fast path and page-load progress
-  callback.
+- `laminapdf-engine-font-fallback.patch`: Android system font fallback for non-embedded fonts.
+- `laminapdf-engine-segments-progress.patch`: 2-point stroke fast path and page-load progress callback.
+- `laminapdf-engine-ps-nested-ifelse.patch`: terminate nested PostScript Type 4 if/ifelse procedures.
+- `laminapdf-engine-armv7-neon.patch`: rasterizer NEON kernels (blend4, opaque blends, prefix16) on
+  ARMv7, bit-exact.
+- `laminapdf-engine-jpx-android-threads.patch`: two OpenJPEG workers per image on 4+ core Android.
+- `laminapdf-engine-contents-parallel-inflate.patch`: parallel inflate for 4 MiB+ Flate content streams.
+- `laminapdf-engine-cancel-opposite-edges.patch`: cancel bit-identical opposite edges in dense fills
+  (includes BoquitaPDF MIT attribution).
+- `laminapdf-engine-glyph-coverage-cache.patch`: bounded per-font glyph coverage cache trimmed by
+  `lp_context_trim`.
 
 Apply them once after cloning or updating the submodule (the script is idempotent):
 
