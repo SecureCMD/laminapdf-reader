@@ -52,6 +52,14 @@ class ReaderSettings(context: Context) {
         )
     }
 
+    /** Forget the remembered view of a document (when it leaves the library). */
+    fun clearPos(fingerprint: String) {
+        if (fingerprint.isEmpty()) return
+        val editor = prefs.edit()
+        for (field in listOf("page", "x", "y", "zoom", "paged")) editor.remove("pos_${fingerprint}_$field")
+        editor.apply()
+    }
+
     fun savePos(fingerprint: String, page: Int, x: Float, y: Float, zoom: Float, paged: Boolean) {
         if (fingerprint.isEmpty()) return
         prefs.edit()

@@ -59,6 +59,14 @@
     <string name="bookmark">Bookmark</string>
     <string name="bookmarked">Bookmarked</string>
     <string name="bookmarks">Bookmarks</string>
+    <string name="recent_progress">p. %1$d / %2$d</string>
+    <string name="just_now">just now</string>
+    <string name="minutes_ago">%1$d min ago</string>
+    <string name="hours_ago">%1$d h ago</string>
+    <string name="days_ago">%1$d d ago</string>
+    <string name="remove_recent">Remove from library?</string>
+    <string name="remove">Remove</string>
+    <string name="cancel">Cancel</string>
     <string name="continuous">Continuous</string>
     <string name="show_page_number">Show page number</string>
     <string name="refresh_mode_hint">The screen\'s update mode for this app (speed or quality) is set in the device\'s own e-paper settings.</string>

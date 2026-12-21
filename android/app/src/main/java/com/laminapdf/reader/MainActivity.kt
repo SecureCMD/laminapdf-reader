@@ -117,6 +117,7 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) getExternalFilesDir(null)
         pending = documentFrom(intent)
         val settings = ReaderSettings(this)
+        val recents = RecentsStore(this)
         setContent {
             ReaderTheme {
                 var document by remember { mutableStateOf(pending) }
@@ -128,13 +129,22 @@ class MainActivity : ComponentActivity() {
                         BackHandler { showSettings = false }
                         SettingsScreen(settings, onClose = { showSettings = false })
                     }
-                    doc == null -> Home(onOpen = { document = it }, onSettings = { showSettings = true })
+                    doc == null -> Library(
+                        recents = recents.items,
+                        settings = settings,
+                        onOpen = { document = it },
+                        onSettings = { showSettings = true },
+                        onDelete = { r ->
+                            recents.remove(r.fingerprint)
+                            settings.clearPos(r.fingerprint)
+                        },
+                    )
                     // A document that arrives while another is open replaces it: a new viewer, the old one released.
                     // Settings open over the viewer, which stays alive underneath.
                     else -> key(doc) {
                         Box(Modifier.fillMaxSize()) {
                             Viewer(
-                                doc, settings,
+                                doc, settings, recents,
                                 onClose = { document = null; pending = null },
                                 onSettings = { showSettings = true },
                             )
@@ -173,22 +183,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Home(onOpen: (Uri) -> Unit, onSettings: () -> Unit) {
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onOpen) }
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
-        Text(stringResource(R.string.home_hint), Modifier.padding(top = 8.dp, bottom = 24.dp))
-        Button(onClick = { picker.launch(arrayOf("application/pdf")) }) { Text(stringResource(R.string.open_file)) }
-        TextButton(onClick = onSettings, Modifier.padding(top = 16.dp)) { Text(stringResource(R.string.settings)) }
-    }
-}
-
-@Composable
-private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSettings: () -> Unit) {
+private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, onClose: () -> Unit, onSettings: () -> Unit) {
     val context = LocalContext.current
     val activity = context as? MainActivity
     val density = context.resources.displayMetrics.density
@@ -323,6 +318,28 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
             }
         }
         outline = withContext(Dispatchers.IO) { canvas.outline() }
+    }
+    // Remember the document in the library once it is open and its page tree is final: cover + progress.
+    LaunchedEffect(status, fingerprint, pageCount, pagesIndexed) {
+        if (status != NativeCanvas.STATUS_OK || fingerprint.isEmpty() || pageCount <= 0 || pagesIndexed < pageCount) {
+            return@LaunchedEffect
+        }
+        // A URI whose read grant cannot be persisted would be a dead entry after a restart: only file
+        // URIs (debug documents) and persisted grants go into the library.
+        val recentable = uri.scheme == "file" ||
+            context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+        if (!recentable) return@LaunchedEffect
+        withContext(Dispatchers.IO) { Covers.render(context, uri, fingerprint) }
+        recents.record(
+            Recent(
+                fingerprint = fingerprint,
+                uri = uri.toString(),
+                name = title,
+                pageCount = pageCount,
+                lastOpened = System.currentTimeMillis(),
+                coverPath = Covers.path(context, fingerprint).absolutePath,
+            ),
+        )
     }
     // Remember the view a moment after the page changes.
     LaunchedEffect(page, fingerprint, pagesIndexed) {
@@ -911,7 +928,7 @@ private fun displayName(context: android.content.Context, uri: Uri): String {
     return uri.lastPathSegment?.substringAfterLast('/') ?: ""
 }
 
-private fun openDescriptor(context: android.content.Context, uri: Uri): ParcelFileDescriptor? =
+internal fun openDescriptor(context: android.content.Context, uri: Uri): ParcelFileDescriptor? =
     try {
         if (uri.scheme == "file") {
             ParcelFileDescriptor.open(File(requireNotNull(uri.path)), ParcelFileDescriptor.MODE_READ_ONLY)
