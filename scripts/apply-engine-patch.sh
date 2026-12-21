@@ -19,7 +19,8 @@ $root/patches/laminapdf-engine-ps-nested-ifelse.patch \
 $root/patches/laminapdf-engine-armv7-neon.patch \
 $root/patches/laminapdf-engine-jpx-android-threads.patch \
 $root/patches/laminapdf-engine-contents-parallel-inflate.patch \
-$root/patches/laminapdf-engine-cancel-opposite-edges.patch"
+$root/patches/laminapdf-engine-cancel-opposite-edges.patch \
+$root/patches/laminapdf-engine-glyph-coverage-cache.patch"
 
 # Clean checkout: apply each patch in order (first run after cloning).
 if git -C "$sub" diff --quiet --ignore-submodules -- . &&
