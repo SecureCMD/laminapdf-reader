@@ -7,7 +7,14 @@
 
 # The JNI library of the Android app: a thin layer over the shared core and canvas.
 cmake_minimum_required(VERSION 3.24)
-project(lpr_android LANGUAGES C CXX)
+ project(lpr_android LANGUAGES C CXX)
+
+# armeabi-v7a (SHIELD's Tegra K1): compile with NEON explicitly (-mfpu=neon), so the engine,
+# OpenJPEG's DWT NEON kernels and libjpeg-turbo's SIMD are all built for the NEON unit. arm64-v8a is
+# unaffected (NEON is mandatory in the ABI).
+if(ANDROID_ABI STREQUAL "armeabi-v7a")
+  add_compile_options(-mfpu=neon)
+endif()
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../../.. reader)
 

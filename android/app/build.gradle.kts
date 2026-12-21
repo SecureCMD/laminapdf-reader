@@ -24,6 +24,13 @@ android {
         versionCode = 1
         versionName = "0.0.1"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        externalNativeBuild {
+            cmake {
+                // armeabi-v7a (SHIELD's Tegra K1): compile with NEON (-mfpu=neon) so libjpeg-turbo and
+                // OpenJPEG use their 32-bit NEON kernels too. arm64-v8a is unaffected (NEON is mandatory).
+                arguments += "-DANDROID_ARM_NEON=ON"
+            }
+        }
     }
 
     buildTypes {
