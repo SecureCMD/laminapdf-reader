@@ -192,6 +192,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
     val density = context.resources.displayMetrics.density
     val canvas = remember {
         NativeCanvas(density, tileCacheBytes(context), pageCacheBytes(context), File(context.cacheDir, "tiles").absolutePath)
+            .also { it.setTapMenu(true) }  // a centre tap shows or hides the reading chrome
     }
     var status by remember { mutableStateOf<Int?>(null) }
     var view by remember { mutableStateOf<CanvasView?>(null) }
@@ -362,7 +363,15 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
     }
     DisposableEffect(Unit) {
         canvas.onPage = { page = it }
-        canvas.onMenu = { if (epaper) menu = !menu }
+        canvas.onMenu = {
+            // Hiding the LCD chrome closes the panels that open from it; e-paper keeps its own menu.
+            if (!epaper && menu) {
+                contents = false
+                if (searchOpen) closeSearch()
+            }
+            if (!menu) page = canvas.currentPage  // the chrome opens on the page on screen
+            menu = !menu
+        }
         canvas.onMatch = { p, matchIndex, matchCount, snippet, offset, length ->
             if (hits.size >= 500) canvas.cancelSearch()
             else hits.add(SearchHit(p, matchIndex, matchCount, snippet, offset, length))
@@ -384,13 +393,15 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
             canvas.release()
         }
     }
-    // E-paper reading has no chrome: the system bars come back with a swipe from the edge.
-    DisposableEffect(epaper, activity) {
+    // Immersion: reading has no system bars; they come back with a swipe from the edge or with the reading
+    // menu. E-paper keeps them hidden even with its menu open.
+    DisposableEffect(epaper, menu, activity) {
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        if (epaper && controller != null) {
+        if (controller != null) {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
+            if (epaper || !menu) controller.hide(WindowInsetsCompat.Type.systemBars())
+            else controller.show(WindowInsetsCompat.Type.systemBars())
         }
         onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
@@ -433,13 +444,14 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
             searchOpen -> closeSearch()
             epaperSettings -> { epaperSettings = false; canvas.refresh(full = true) }
             contents && (epaper || !wide) -> { contents = false; if (epaper) canvas.refresh(full = true) }
-            menu -> closeMenu()
-            else -> onClose()
+            epaper && menu -> closeMenu()
+            !epaper && !menu -> menu = true  // the first back shows the chrome
+            else -> onClose()                // with the chrome shown, back returns to the library
         }
     }
 
     Column(Modifier.fillMaxSize().background(Color.White)) {
-        if (!epaper) {
+        if (!epaper && menu) {
             ViewerTopBar(
                 title = title,
                 onBack = onClose,
@@ -521,6 +533,16 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
                         onSettings = { epaperSettings = true },
                         onContents = if (outline.items.isNotEmpty()) ({ contents = true }) else null,
                         onSearch = { closeMenu(); searchOpen = true },
+                    )
+                }
+                if (!epaper && menu && pageCount > 0) {
+                    ReaderBar(
+                        canvas = canvas,
+                        page = page,
+                        pageCount = pageCount,
+                        onGoToPage = { canvas.goToPage(it); page = canvas.currentPage },
+                        onPage = { page = it },
+                        modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
                 if (BuildConfig.DEBUG && !menu && !contents) {

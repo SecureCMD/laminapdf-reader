@@ -270,6 +270,29 @@ TEST_CASE("double tap zooms in around the point and back out") {
     CHECK(near(c.zoom(), fit, 1e-9));
 }
 
+TEST_CASE("continuous reading keeps double tap zoom outside the centre with the menu tap on") {
+    Layout l = threePages();
+    Camera c;
+    c.setLayout(&l);
+    c.resize(1000, 800);
+    c.tapMenu = true;
+    const double fit = c.zoom();
+    double t = 1;
+    auto tap = [&](double x, double y) {
+        c.touch({{1, x, y}}, t, false);
+        t += 0.05;
+        Camera::Action a = c.touch({}, t, false);
+        t += 0.1;
+        return a;
+    };
+    CHECK(tap(500, 400) == Camera::Action::Menu);  // the centre opens the menu
+    CHECK(tap(150, 200) == Camera::Action::None);
+    tap(150, 200);
+    CHECK(c.animating());
+    for (int i = 0; i < 60 && c.animating(); ++i) c.advance(t += 1.0 / 60);
+    CHECK(near(c.zoom(), fit * c.doubleTapZoom, 1e-9));
+}
+
 TEST_CASE("slow or moving taps are not a double tap") {
     Layout l = threePages();
     Camera c;
@@ -446,6 +469,41 @@ TEST_CASE("continuous e-paper reading opens the menu with a centre tap") {
     CHECK(c.touch({}, 1.1, false) == Camera::Action::Menu);
     c.touch({{1, 50, 400}}, 2, false);
     CHECK(c.touch({}, 2.1, false) == Camera::Action::None);
+}
+
+TEST_CASE("continuous LCD opens the menu with a centre tap once the shell enables it") {
+    const std::string path =
+        writeTemp("lpr_canvas_tap_menu.pdf", lpr::test::makePdf(3, "Menu", 612, 792, "0 g 72 72 300 20 re f"));
+    Fixture f;
+    lpr_canvas_resize(f.canvas, 600, 800);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    int64_t t = 1'000'000'000;
+    const int32_t id = 1;
+    float centre[2] = {300, 400};
+    auto tap = [&]() {
+        lpr_canvas_touch(f.canvas, 1, &id, centre, t, 0);
+        lpr_canvas_touch(f.canvas, 0, nullptr, nullptr, t + 50'000'000, 0);
+        t += 1'000'000'000;
+    };
+    f.events.clear();
+    tap();  // off by default on a continuous screen without e-paper
+    CHECK(f.events.empty());
+    lpr_canvas_set_tap_menu(f.canvas, 1);
+    lpr_canvas_display d;
+    lpr_canvas_display_init(&d);
+    lpr_canvas_set_display(f.canvas, &d);  // a display change keeps the shell's request
+    tap();
+    CHECK_EQ(f.events.size(), size_t(1));
+    CHECK_EQ(f.events[0].first, int(LPR_EVENT_MENU));
+    // E-paper turns it on by itself, whatever the shell asked.
+    f.events.clear();
+    d.epaper = 1;
+    lpr_canvas_set_display(f.canvas, &d);
+    lpr_canvas_set_tap_menu(f.canvas, 0);
+    tap();
+    CHECK_EQ(f.events.size(), size_t(1));
+    CHECK_EQ(f.events[0].first, int(LPR_EVENT_MENU));
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("paged camera reads a zoomed page in steps of one screen") {

@@ -57,6 +57,9 @@ class NativeCanvas(
 
     fun setPaged(paged: Boolean) = nativeSetPaged(handle, paged)
     fun setTapTurns(on: Boolean) = nativeSetTapTurns(handle, on)
+
+    /** Continuous: a centre tap sends [onMenu] (paged screens and e-paper open the menu anyway). */
+    fun setTapMenu(on: Boolean) = nativeSetTapMenu(handle, on)
     fun turn(delta: Int) = nativeTurn(handle, delta)
     fun goToPage(page: Int) = nativeGoToPage(handle, page)
 
@@ -202,6 +205,7 @@ class NativeCanvas(
     private external fun nativeTouch(handle: Long, count: Int, ids: IntArray, xy: FloatArray, timeNs: Long, cancelled: Boolean)
     private external fun nativeSetPaged(handle: Long, paged: Boolean)
     private external fun nativeSetTapTurns(handle: Long, on: Boolean)
+    private external fun nativeSetTapMenu(handle: Long, on: Boolean)
     private external fun nativeTurn(handle: Long, delta: Int)
     private external fun nativeGoToPage(handle: Long, page: Int)
     private external fun nativeCurrentPage(handle: Long): Int

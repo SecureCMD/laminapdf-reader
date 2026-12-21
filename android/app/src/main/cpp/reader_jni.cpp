@@ -193,6 +193,11 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetTapTurns(
     lpr_canvas_set_tap_turns(bridge(h)->canvas, on ? 1 : 0);
 }
 
+JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeSetTapMenu(JNIEnv*, jobject, jlong h,
+                                                                               jboolean on) {
+    lpr_canvas_set_tap_menu(bridge(h)->canvas, on ? 1 : 0);
+}
+
 JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeTurn(JNIEnv*, jobject, jlong h, jint delta) {
     lpr_canvas_turn(bridge(h)->canvas, delta);
 }

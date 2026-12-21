@@ -283,9 +283,9 @@ Camera::Action Camera::release(double t) {
             return Action::None;
         }
     }
-    if (!paged_ && tapMenu && single && !moved_ && t - downT_ <= pagedTapMaxTime) {
-        if (downX_ >= vw_ * tapZone && downX_ <= vw_ * (1 - tapZone)) return Action::Menu;
-        return Action::None;
+    if (!paged_ && tapMenu && single && !moved_ && t - downT_ <= pagedTapMaxTime &&
+        downX_ >= vw_ * tapZone && downX_ <= vw_ * (1 - tapZone)) {
+        return Action::Menu;  // only the centre opens the menu; taps elsewhere still double-tap zoom
     }
     if (!paged_ && single && !moved_ && t - downT_ <= tapMaxTime) {
         if (lastTapT_ >= 0 && t - lastTapT_ <= doubleTapTime &&

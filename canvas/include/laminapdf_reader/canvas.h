@@ -30,7 +30,8 @@ typedef struct lpr_canvas lpr_canvas;
 
 /* Events for the shell, called on the UI thread from within lpr_canvas_touch and the commands. */
 typedef enum lpr_canvas_event {
-    LPR_EVENT_MENU = 1, /* a tap on the centre of a paged (or e-paper) screen: show or hide the menu    */
+    LPR_EVENT_MENU = 1, /* a centre tap (paged, e-paper, or continuous with lpr_canvas_set_tap_menu):
+                           show or hide the reading menu                                                */
     LPR_EVENT_PAGE = 2  /* the page read changed; value is the new page, 0-based                        */
 } lpr_canvas_event;
 
@@ -66,6 +67,9 @@ int lpr_canvas_page_count(const lpr_canvas* canvas);
 void lpr_canvas_set_paged(lpr_canvas* canvas, int paged);
 /* Paged: whether taps on the side zones turn pages (on by default; off when pages turn with keys only). */
 void lpr_canvas_set_tap_turns(lpr_canvas* canvas, int on);
+/* Continuous: whether a tap in the centre sends LPR_EVENT_MENU (off by default; e-paper turns it on by
+   itself). Paged screens always open the menu with a centre tap. */
+void lpr_canvas_set_tap_menu(lpr_canvas* canvas, int on);
 /* Next (+1) or previous (-1) screen in reading order (page keys, volume keys). */
 void lpr_canvas_turn(lpr_canvas* canvas, int delta);
 void lpr_canvas_go_to_page(lpr_canvas* canvas, int page);

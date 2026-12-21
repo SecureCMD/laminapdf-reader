@@ -120,6 +120,7 @@ struct lpr_canvas {
     std::mutex inputMutex;
     Camera camera;
     lpr_canvas_display display{};
+    bool tapMenuWanted = false;  // continuous: the shell asked for a centre tap to open the menu
     bool refreshWanted = false, fullWanted = false;
     int lastDirection = 0;  // last page change: +1 forward, -1 backward
 
@@ -585,7 +586,9 @@ void lpr_canvas_set_display(lpr_canvas* c, const lpr_canvas_display* d) {
         // E-paper: no motion. Every update must be final content, so no fling and no zoom animation.
         c->camera.flingEnabled = !d->epaper;
         c->camera.zoomDuration = d->epaper ? 0 : 0.22;
-        c->camera.tapMenu = d->epaper != 0;  // the reading menu must open in continuous mode too
+        // E-paper opens the menu with a centre tap by itself; elsewhere the shell asks for it and a display
+        // change keeps that request.
+        c->camera.tapMenu = d->epaper != 0 || c->tapMenuWanted;
         c->refreshWanted = true;
         if (wasEpaper != (d->epaper != 0)) c->fullWanted = true;
     }
@@ -625,6 +628,13 @@ void lpr_canvas_set_tap_turns(lpr_canvas* c, int on) {
     if (!c) return;
     std::lock_guard<std::mutex> lock(c->inputMutex);
     c->camera.tapTurns = on != 0;
+}
+
+void lpr_canvas_set_tap_menu(lpr_canvas* c, int on) {
+    if (!c) return;
+    std::lock_guard<std::mutex> lock(c->inputMutex);
+    c->tapMenuWanted = on != 0;
+    c->camera.tapMenu = c->tapMenuWanted || c->display.epaper != 0;
 }
 
 void lpr_canvas_turn(lpr_canvas* c, int delta) {

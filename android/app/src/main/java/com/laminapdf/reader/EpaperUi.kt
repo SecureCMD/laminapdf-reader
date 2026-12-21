@@ -137,12 +137,19 @@ internal fun MenuButton(text: String, onClick: () -> Unit, modifier: Modifier = 
 
 /** Dragging shows the target page number only; the page renders on release (no live preview). */
 @Composable
-private fun PageSlider(page: Int, count: Int, onGoToPage: (Int) -> Unit) {
+internal fun PageSlider(
+    page: Int,
+    count: Int,
+    onGoToPage: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    ink: Color = Ink,
+    track: Color = Light,
+) {
     var target by remember { mutableIntStateOf(-1) }
     var width by remember { mutableStateOf(1f) }
     val shown = if (target >= 0) target else page
     fun pageAt(x: Float) = ((x / width).coerceIn(0f, 1f) * (count - 1) + 0.5f).toInt().coerceIn(0, maxOf(0, count - 1))
-    Row(Modifier.fillMaxWidth().height(Target).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().height(Target).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.weight(1f).fillMaxHeight()
                 .pointerInput(count) {
@@ -159,14 +166,14 @@ private fun PageSlider(page: Int, count: Int, onGoToPage: (Int) -> Unit) {
                 }
                 .drawBehind {
                     val y = size.height / 2
-                    drawLine(Light, Offset(0f, y), Offset(size.width, y), Rule.toPx())
+                    drawLine(track, Offset(0f, y), Offset(size.width, y), Rule.toPx())
                     val f = if (count > 1) shown.toFloat() / (count - 1) else 0f
-                    drawLine(Ink, Offset(0f, y), Offset(size.width * f, y), Rule.toPx() * 2)
-                    drawCircle(Ink, 10.dp.toPx(), Offset(size.width * f, y))
+                    drawLine(ink, Offset(0f, y), Offset(size.width * f, y), Rule.toPx() * 2)
+                    drawCircle(ink, 10.dp.toPx(), Offset(size.width * f, y))
                 },
         )
         Spacer(Modifier.width(16.dp))
-        Text(stringResource(R.string.page_of, shown + 1, count), color = Ink, fontSize = 18.sp)
+        Text(stringResource(R.string.page_of, shown + 1, count), color = ink, fontSize = 18.sp)
     }
 }
 
