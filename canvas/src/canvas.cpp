@@ -739,11 +739,10 @@ lpr_status lpr_canvas_set_pos(lpr_canvas* c, int page, float x, float y, float z
         std::lock_guard<std::mutex> docLock(c->docMutex);
         if (!c->doc) return LPR_ERR_ARGUMENT;
         std::lock_guard<std::mutex> lock(c->inputMutex);
-        if (c->camera.paged()) {
-            c->camera.goToPage(page);
-        } else {
-            c->camera.set(double(x), double(y), double(zoom));
-        }
+        // Paged: the page (or its slot) first, then the exact point and zoom inside it; continuous: the
+        // document point and zoom.
+        if (c->camera.paged()) c->camera.goToPage(page);
+        c->camera.set(double(x), double(y), zoom > 0.f ? double(zoom) : c->camera.zoom());
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
     return LPR_OK;

@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +74,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
@@ -218,6 +220,8 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
     var fingerprint by remember { mutableStateOf("") }
     var goToOpen by remember { mutableStateOf(false) }
     val thumbnails = remember { PageThumbnails(canvas) }
+    val bookmarks = remember { Bookmarks(context) }
+    val scope = rememberCoroutineScope()
     val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
 
     // Display settings go to the canvas whenever they change.
@@ -237,6 +241,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
         view?.panel = if (epaper) Epaper.panel else null
         page = canvas.currentPage
     }
+    LaunchedEffect(fingerprint) { bookmarks.open(fingerprint) }
     LaunchedEffect(uri) {
         // Opening reads the file: off the main thread.
         status = withContext(Dispatchers.IO) { openDescriptor(context, uri)?.use { pfd -> canvas.open(pfd.fd) } ?: -1 }
@@ -244,6 +249,27 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
         pageCount = canvas.pageCount
         page = canvas.currentPage
         android.util.Log.i("LaminaReader", "open $uri: status $status, $pageCount pages, e-paper $epaper")
+    }
+    /** Adds a bookmark on the page on screen at its current point and zoom, or removes its bookmark. */
+    fun toggleBookmark() {
+        if (fingerprint.isEmpty() || status != NativeCanvas.STATUS_OK || pageCount <= 0) return
+        val pos = canvas.viewPos()
+        if (pos.size < 4) return
+        val p = pos[0].toInt().coerceIn(0, pageCount - 1)
+        if (bookmarks.has(p)) {
+            bookmarks.remove(p)
+            return
+        }
+        scope.launch {
+            val label = withContext(Dispatchers.IO) { canvas.pageLabel(p) }
+            bookmarks.put(
+                Bookmark(
+                    page = p, x = pos[1], y = pos[2], zoom = pos[3],
+                    label = label.ifEmpty { (p + 1).toString() },
+                    time = System.currentTimeMillis(),
+                ),
+            )
+        }
     }
     fun saveView() {
         if (fingerprint.isEmpty() || status != NativeCanvas.STATUS_OK || pageCount <= 0) return
@@ -398,7 +424,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
     // Immersion: the system bars stay hidden; a swipe from the edge brings them back for a moment. Showing
     // them with the menu on Android 8 moves the SurfaceView's layer under the running app, so they are not
     // brought back by the menu (the e-paper screen has always worked this way).
-    DisposableEffect(activity) {
+    DisposableEffect(menu, activity) {
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (controller != null) {
@@ -520,6 +546,8 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
                         pageCount = pageCount,
                         onGoToPage = { canvas.goToPage(it); page = canvas.currentPage },
                         onPage = { page = it },
+                        bookmarked = bookmarks.items.any { it.page == page },
+                        onBookmarkToggle = ::toggleBookmark,
                         nightMode = settings.nightMode,
                         onNightToggle = { settings.nightMode = !settings.nightMode },
                         brightness = settings.brightness,
@@ -585,6 +613,13 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
                     page = canvas.currentPage
                     if (!wide) contents = false
                 },
+                bookmarks = bookmarks.items,
+                onPickBookmark = { bm ->
+                    canvas.setPos(bm.page, bm.x, bm.y, bm.zoom)
+                    page = canvas.currentPage
+                    contents = false
+                },
+                onDeleteBookmark = { bm -> bookmarks.remove(bm.page) },
                 modifier = Modifier.statusBarsPadding().padding(top = 56.dp),  // below the top bar
             )
         }

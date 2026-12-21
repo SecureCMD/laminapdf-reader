@@ -7,8 +7,12 @@
 
 package com.laminapdf.reader
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -156,6 +160,7 @@ fun ContentsList(tree: OutlineTree, current: Int, onPick: (OutlineItem) -> Unit,
 }
 
 /** The side sheet that holds the contents: docked beside the page on wide screens, over it otherwise. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ContentsSheet(
     tree: OutlineTree,
@@ -165,6 +170,9 @@ fun ContentsSheet(
     thumbnails: PageThumbnails? = null,
     pageCount: Int = 0,
     onPickPage: ((Int) -> Unit)? = null,
+    bookmarks: List<Bookmark> = emptyList(),
+    onPickBookmark: ((Bookmark) -> Unit)? = null,
+    onDeleteBookmark: ((Bookmark) -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     Column(modifier.width(320.dp).fillMaxHeight().background(cs.surface).clickable(
@@ -190,6 +198,37 @@ fun ContentsSheet(
                 }
             }
         }
+        if (bookmarks.isNotEmpty() && onPickBookmark != null && onDeleteBookmark != null) {
+            Text(
+                stringResource(R.string.bookmarks),
+                Modifier.padding(start = 24.dp, top = 16.dp, bottom = 4.dp),
+                color = cs.onSurfaceVariant,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            // Long press removes a bookmark; a tap jumps to its page, point and zoom.
+            Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                for (bm in bookmarks.sortedBy { it.page }) {
+                    val section = sectionAbove(tree, bm)
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .combinedClickable(onClick = { onPickBookmark(bm) }, onLongClick = { onDeleteBookmark(bm) })
+                            .padding(horizontal = 24.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            bm.label.ifEmpty { (bm.page + 1).toString() },
+                            color = cs.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (section.isNotEmpty()) {
+                            Text(section, color = cs.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            Box(Modifier.padding(top = 8.dp).fillMaxWidth().height(1.dp).background(cs.outlineVariant))
+        }
         Text(
             stringResource(R.string.outline),
             Modifier.padding(start = 24.dp, top = 16.dp, bottom = 8.dp),
@@ -199,6 +238,15 @@ fun ContentsSheet(
         )
         ContentsList(tree, current, onPick, Modifier.weight(1f))
     }
+}
+
+/** Title of the last outline section whose target is at or before the bookmark's page. */
+private fun sectionAbove(tree: OutlineTree, bookmark: Bookmark): String {
+    var title = ""
+    for (item in tree.items) {
+        if (item.page >= 0 && item.page <= bookmark.page) title = item.title
+    }
+    return title
 }
 
 // E-paper rows are 72 dp tall.

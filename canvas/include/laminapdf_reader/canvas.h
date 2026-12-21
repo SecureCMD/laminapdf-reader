@@ -144,7 +144,8 @@ void lpr_canvas_trim(lpr_canvas* canvas, int level);
 lpr_status lpr_canvas_fingerprint(lpr_canvas* canvas, char out[65]);
 /* The view: the page read (0-based), its top-left document point and the zoom (device px per point). */
 lpr_status lpr_canvas_view_pos(lpr_canvas* canvas, int* page, float* x, float* y, float* zoom);
-/* Restores a view: paged, the page; continuous, the document point and zoom (clamped to the layout). */
+/* Restores a view: paged, the page and the point and zoom within it; continuous, the document point and
+   zoom, clamped to the layout. */
 lpr_status lpr_canvas_set_pos(lpr_canvas* canvas, int page, float x, float y, float zoom);
 /* The page's label ("iv", "A-3"); returns its length and writes a NUL-terminated string (0 when none). */
 size_t lpr_canvas_page_label(lpr_canvas* canvas, int index, char* buf, size_t cap);

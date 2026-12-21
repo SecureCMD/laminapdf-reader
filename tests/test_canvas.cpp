@@ -562,6 +562,39 @@ TEST_CASE("spread draws the pair (1,2) with the individual pages' tiles bit for 
     std::filesystem::remove(path);
 }
 
+TEST_CASE("set_pos restores the page, point and zoom in paged mode too") {
+    const std::string path =
+        writeTemp("lpr_canvas_setpos.pdf", lpr::test::makePdf(4, "Pos", 612, 792, "0 g 72 72 300 20 re f"));
+    Fixture f;
+    lpr_canvas_resize(f.canvas, 600, 800);
+    lpr_canvas_set_paged(f.canvas, 1);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_go_to_page(f.canvas, 2);
+    lpr_canvas_zoom_by(f.canvas, 2.0f);
+    lpr_canvas_turn(f.canvas, +1);  // step across the zoomed page: a point inside it
+    int page = -1;
+    float x = 0, y = 0, zoom = 0;
+    CHECK_EQ(lpr_canvas_view_pos(f.canvas, &page, &x, &y, &zoom), LPR_OK);
+    CHECK_EQ(page, 2);
+    // Back to fit and to another page: the stored view must come back exactly.
+    lpr_canvas_fit(f.canvas);
+    lpr_canvas_go_to_page(f.canvas, 0);
+    int p0 = -1;
+    float z0 = 0;
+    CHECK_EQ(lpr_canvas_view_pos(f.canvas, &p0, nullptr, nullptr, &z0), LPR_OK);
+    CHECK_EQ(p0, 0);
+    CHECK(z0 < zoom);
+    CHECK_EQ(lpr_canvas_set_pos(f.canvas, page, x, y, zoom), LPR_OK);
+    int page2 = -1;
+    float x2 = 0, y2 = 0, zoom2 = 0;
+    CHECK_EQ(lpr_canvas_view_pos(f.canvas, &page2, &x2, &y2, &zoom2), LPR_OK);
+    CHECK_EQ(page2, page);
+    CHECK(near(x2, x, 1e-3));
+    CHECK(near(y2, y, 1e-3));
+    CHECK(near(zoom2, zoom, 1e-3));
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("canvas renders tiles and composes them") {
     const std::string content = "0 0 1 rg 0 0 612 792 re f";  // every page blue
     const std::string path = writeTemp("lpr_canvas_blue.pdf", lpr::test::makePdf(20, "Blue", 612, 792, content));

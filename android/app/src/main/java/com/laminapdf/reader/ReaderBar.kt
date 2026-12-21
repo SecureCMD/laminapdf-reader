@@ -51,6 +51,8 @@ fun ReaderBar(
     pageCount: Int,
     onGoToPage: (Int) -> Unit,
     onPage: (Int) -> Unit,
+    bookmarked: Boolean,
+    onBookmarkToggle: () -> Unit,
     nightMode: Boolean,
     onNightToggle: () -> Unit,
     brightness: Int,
@@ -100,6 +102,14 @@ fun ReaderBar(
                 ink = colors.onSurface,
                 track = colors.outlineVariant,
             )
+            TextButton(onClick = onBookmarkToggle) {
+                Text(
+                    stringResource(if (bookmarked) R.string.bookmarked else R.string.bookmark),
+                    color = if (bookmarked) colors.primary else colors.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = if (bookmarked) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
             TextButton(onClick = onNightToggle) {
                 Text(
                     stringResource(R.string.night),
