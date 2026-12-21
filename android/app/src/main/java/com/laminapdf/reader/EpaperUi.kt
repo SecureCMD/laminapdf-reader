@@ -47,22 +47,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 // E-paper tokens: four greys, no shadows, no translucency, no motion; targets of at least 64 dp.
-private val Ink = Color(0xFF000000)
-private val Grey = Color(0xFF555555)
+internal val Ink = Color(0xFF000000)
+internal val Grey = Color(0xFF555555)
 private val Light = Color(0xFFA0A0A0)
-private val Faint = Color(0xFFE6E6E6)
-private val Paper = Color(0xFFFFFFFF)
-private val Rule = 2.dp
-private val Target = 72.dp
+internal val Faint = Color(0xFFE6E6E6)
+internal val Paper = Color(0xFFFFFFFF)
+internal val Rule = 2.dp
+internal val Target = 72.dp
 
 /** A plain clickable with no ripple or other animation. */
-private fun Modifier.press(onClick: () -> Unit) = clickable(interactionSource = null, indication = null, onClick = onClick)
+internal fun Modifier.press(onClick: () -> Unit) = clickable(interactionSource = null, indication = null, onClick = onClick)
 
-private fun Modifier.ruleBelow() = drawBehind {
+internal fun Modifier.ruleBelow() = drawBehind {
     drawLine(Ink, Offset(0f, size.height - Rule.toPx() / 2), Offset(size.width, size.height - Rule.toPx() / 2), Rule.toPx())
 }
 
-private fun Modifier.ruleAbove() = drawBehind {
+internal fun Modifier.ruleAbove() = drawBehind {
     drawLine(Ink, Offset(0f, Rule.toPx() / 2), Offset(size.width, Rule.toPx() / 2), Rule.toPx())
 }
 
@@ -129,7 +129,7 @@ fun EpaperMenu(
 }
 
 @Composable
-private fun MenuButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun MenuButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxHeight().heightIn(min = Target).press(onClick).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
         Text(text, color = Ink, fontSize = 18.sp, maxLines = 1)
     }
@@ -170,63 +170,8 @@ private fun PageSlider(page: Int, count: Int, onGoToPage: (Int) -> Unit) {
     }
 }
 
-/** E-paper settings of this device. */
 @Composable
-fun EpaperSettings(settings: ReaderSettings, onClose: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().height(Target).ruleBelow(), verticalAlignment = Alignment.CenterVertically) {
-            MenuButton("‹ " + stringResource(R.string.back), onClose)
-            Text(stringResource(R.string.epaper), color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Medium)
-        }
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
-            Setting(
-                stringResource(R.string.epaper_mode),
-                stringResource(if (Epaper.detected) R.string.epaper_detected else R.string.epaper_not_detected),
-            ) {
-                Choices(
-                    listOf(stringResource(R.string.mode_auto), stringResource(R.string.on), stringResource(R.string.off)),
-                    listOf(ReaderSettings.MODE_AUTO, ReaderSettings.MODE_ON, ReaderSettings.MODE_OFF),
-                    settings.epaperMode,
-                ) { settings.epaperMode = it }
-            }
-            Setting(stringResource(R.string.full_refresh), stringResource(R.string.full_refresh_hint)) {
-                Choices(listOf("4", "8", "16", stringResource(R.string.never)), listOf(4, 8, 16, 0), settings.fullRefreshEvery) {
-                    settings.fullRefreshEvery = it
-                }
-            }
-            Setting(stringResource(R.string.turn_with), stringResource(R.string.turn_with_hint)) {
-                Choices(
-                    listOf(stringResource(R.string.taps), stringResource(R.string.keys), stringResource(R.string.both)),
-                    listOf(ReaderSettings.TURN_TAPS, ReaderSettings.TURN_KEYS, ReaderSettings.TURN_BOTH),
-                    settings.turnWith,
-                ) { settings.turnWith = it }
-            }
-            Setting(stringResource(R.string.text_darkness), stringResource(R.string.text_darkness_hint)) {
-                Choices(listOf("0", "1", "2", "3"), listOf(0, 1, 2, 3), settings.textDarkness) { settings.textDarkness = it }
-            }
-            Setting(stringResource(R.string.pages), null) {
-                Choices(
-                    listOf(stringResource(R.string.one_at_a_time), stringResource(R.string.continuous)),
-                    listOf(1, 0),
-                    if (settings.paged) 1 else 0,
-                ) { settings.paged = it == 1 }
-            }
-            Setting(stringResource(R.string.show_page_number), null) {
-                Choices(
-                    listOf(stringResource(R.string.on), stringResource(R.string.off)),
-                    listOf(1, 0),
-                    if (settings.showPageNumber) 1 else 0,
-                ) { settings.showPageNumber = it == 1 }
-            }
-            if (Epaper.panel == null) {
-                Text(stringResource(R.string.refresh_mode_hint), Modifier.padding(vertical = 12.dp), color = Grey, fontSize = 16.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun Setting(title: String, hint: String?, content: @Composable () -> Unit) {
+internal fun Setting(title: String, hint: String?, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
         Text(title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Medium)
         if (hint != null) Text(hint, color = Grey, fontSize = 16.sp)
@@ -239,7 +184,7 @@ private fun Setting(title: String, hint: String?, content: @Composable () -> Uni
 
 /** A segmented choice: the selected segment is solid black. */
 @Composable
-private fun Choices(labels: List<String>, values: List<Int>, selected: Int, onSelect: (Int) -> Unit) {
+internal fun Choices(labels: List<String>, values: List<Int>, selected: Int, onSelect: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().height(64.dp).border(Rule, Ink)) {
         labels.forEachIndexed { i, label ->
             val on = values[i] == selected

@@ -124,11 +124,24 @@ class MainActivity : ComponentActivity() {
                 when {
                     showSettings && doc == null -> {
                         BackHandler { showSettings = false }
-                        EpaperSettings(settings, onClose = { showSettings = false })
+                        SettingsScreen(settings, onClose = { showSettings = false })
                     }
                     doc == null -> Home(onOpen = { document = it }, onSettings = { showSettings = true })
                     // A document that arrives while another is open replaces it: a new viewer, the old one released.
-                    else -> key(doc) { Viewer(doc, settings, onClose = { document = null; pending = null }) }
+                    // Settings open over the viewer, which stays alive underneath.
+                    else -> key(doc) {
+                        Box(Modifier.fillMaxSize()) {
+                            Viewer(
+                                doc, settings,
+                                onClose = { document = null; pending = null },
+                                onSettings = { showSettings = true },
+                            )
+                            if (showSettings) {
+                                BackHandler { showSettings = false }
+                                SettingsScreen(settings, onClose = { showSettings = false })
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -168,12 +181,12 @@ private fun Home(onOpen: (Uri) -> Unit, onSettings: () -> Unit) {
         Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
         Text(stringResource(R.string.home_hint), Modifier.padding(top = 8.dp, bottom = 24.dp))
         Button(onClick = { picker.launch(arrayOf("application/pdf")) }) { Text(stringResource(R.string.open_file)) }
-        TextButton(onClick = onSettings, Modifier.padding(top = 16.dp)) { Text(stringResource(R.string.epaper)) }
+        TextButton(onClick = onSettings, Modifier.padding(top = 16.dp)) { Text(stringResource(R.string.settings)) }
     }
 }
 
 @Composable
-private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
+private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSettings: () -> Unit) {
     val context = LocalContext.current
     val activity = context as? MainActivity
     val density = context.resources.displayMetrics.density
@@ -181,7 +194,6 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
         NativeCanvas(density, tileCacheBytes(context), pageCacheBytes(context), File(context.cacheDir, "tiles").absolutePath)
     }
     var status by remember { mutableStateOf<Int?>(null) }
-    var overlay by remember { mutableStateOf(BuildConfig.DEBUG && !settings.epaper) }
     var view by remember { mutableStateOf<CanvasView?>(null) }
     var page by remember { mutableIntStateOf(0) }
     var pageCount by remember { mutableIntStateOf(0) }
@@ -433,6 +445,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 onBack = onClose,
                 onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
                 onSearch = { if (searchOpen) closeSearch() else searchOpen = true },
+                onSettings = onSettings,
                 page = page,
                 pageCount = pageCount,
                 onGoTo = { goToOpen = true },
@@ -512,15 +525,15 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit) {
                 }
                 if (BuildConfig.DEBUG && !menu && !contents) {
                     Column(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp), horizontalAlignment = Alignment.End) {
-                        TextButton(onClick = { overlay = !overlay }) { Text(stringResource(R.string.overlay)) }
-                        if (overlay) DeveloperOverlay(canvas)
+                        TextButton(onClick = { settings.debugOverlay = !settings.debugOverlay }) { Text(stringResource(R.string.overlay)) }
+                        if (settings.debugOverlay) DeveloperOverlay(canvas)
                     }
                 }
                 if (epaper && contents) {
                     EpaperContents(tree, section, ::pick, onClose = { contents = false; canvas.refresh(full = true) })
                 }
                 if (epaperSettings) {
-                    EpaperSettings(settings, onClose = { epaperSettings = false; menu = false; canvas.refresh(full = true) })
+                    SettingsScreen(settings, onClose = { epaperSettings = false; menu = false; canvas.refresh(full = true) })
                 }
                 if (goToOpen) {
                     GoToPageDialog(
@@ -562,6 +575,7 @@ private fun ViewerTopBar(
     onBack: () -> Unit,
     onContents: (() -> Unit)?,
     onSearch: (() -> Unit)? = null,
+    onSettings: (() -> Unit)? = null,
     page: Int = 0,
     pageCount: Int = 0,
     onGoTo: (() -> Unit)? = null,
@@ -584,6 +598,7 @@ private fun ViewerTopBar(
         }
         if (onSearch != null) TextButton(onClick = onSearch) { Text(stringResource(R.string.search), fontSize = 16.sp) }
         if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
+        if (onSettings != null) TextButton(onClick = onSettings) { Text(stringResource(R.string.settings), fontSize = 16.sp) }
     }
 }
 

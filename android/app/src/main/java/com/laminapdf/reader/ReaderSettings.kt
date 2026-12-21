@@ -17,12 +17,13 @@ import androidx.compose.runtime.setValue
 class ReaderSettings(context: Context) {
     private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
-    var epaperMode by intPref("epaper_mode", MODE_AUTO)
+    var epaperMode by intPref("epaper_mode", MODE_OFF)
     var fullRefreshEvery by intPref("full_refresh_every", 8)
     var turnWith by intPref("turn_with", TURN_BOTH)
     var textDarkness by intPref("text_darkness", 1)
     var paged by boolPref("paged", true)
     var showPageNumber by boolPref("show_page_number", true)
+    var debugOverlay by boolPref("debug_overlay", false)
 
     /** E-paper mode in effect: detected, or forced either way. */
     val epaper: Boolean

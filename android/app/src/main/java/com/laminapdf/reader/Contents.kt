@@ -201,11 +201,8 @@ fun ContentsSheet(
     }
 }
 
-// E-paper tokens: black on white, no motion, targets of at least 72 dp.
-private val Ink = Color(0xFF000000)
-private val Grey = Color(0xFF555555)
-private val Paper = Color(0xFFFFFFFF)
-private val Row72 = 72.dp
+// E-paper rows are 72 dp tall.
+private val Row72 = Target
 
 /**
  * E-paper contents: full screen and paged (never scrolls). The current section is inverted; previous and
@@ -223,7 +220,7 @@ fun EpaperContents(tree: OutlineTree, current: Int, onPick: (OutlineItem) -> Uni
         LaunchedEffect(current, perPage) { if (current >= 0) shown = maxOf(0, tree.visible().indexOf(current)) / perPage }
         shown = shown.coerceIn(0, pages - 1)
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().height(Row72).rule(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(Row72).ruleBelow(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     stringResource(R.string.contents),
                     Modifier.weight(1f).padding(horizontal = 24.dp),
@@ -291,12 +288,3 @@ private fun EpaperButton(text: String, onClick: () -> Unit, enabled: Boolean = t
     }
 }
 
-private fun Modifier.rule() = drawBehind {
-    val w = 2.dp.toPx()
-    drawLine(Ink, Offset(0f, size.height - w / 2), Offset(size.width, size.height - w / 2), w)
-}
-
-private fun Modifier.ruleAbove() = drawBehind {
-    val w = 2.dp.toPx()
-    drawLine(Ink, Offset(0f, w / 2), Offset(size.width, w / 2), w)
-}

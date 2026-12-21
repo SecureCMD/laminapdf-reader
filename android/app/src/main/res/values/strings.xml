@@ -57,4 +57,7 @@
     <string name="continuous">Continuous</string>
     <string name="show_page_number">Show page number</string>
     <string name="refresh_mode_hint">The screen\'s update mode for this app (speed or quality) is set in the device\'s own e-paper settings.</string>
+    <string name="reading">Reading</string>
+    <string name="diagnostics">Diagnostics</string>
+    <string name="overlay_hint">Performance stats over the page (debug builds)</string>
 </resources>

@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright SECURE CODE METADYNAMICS SL
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+package com.laminapdf.reader
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** General device settings: reading, e-paper and (debug builds) the diagnostics overlay. */
+@Composable
+fun SettingsScreen(settings: ReaderSettings, onClose: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
+        Row(Modifier.fillMaxWidth().height(Target).ruleBelow(), verticalAlignment = Alignment.CenterVertically) {
+            MenuButton("‹ " + stringResource(R.string.back), onClose)
+            Text(stringResource(R.string.settings), color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+        }
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
+            SectionTitle(stringResource(R.string.reading))
+            Setting(
+                stringResource(R.string.epaper_mode),
+                stringResource(if (Epaper.detected) R.string.epaper_detected else R.string.epaper_not_detected),
+            ) {
+                Choices(
+                    listOf(stringResource(R.string.mode_auto), stringResource(R.string.on), stringResource(R.string.off)),
+                    listOf(ReaderSettings.MODE_AUTO, ReaderSettings.MODE_ON, ReaderSettings.MODE_OFF),
+                    settings.epaperMode,
+                ) { settings.epaperMode = it }
+            }
+            SectionTitle(stringResource(R.string.epaper))
+            Setting(stringResource(R.string.full_refresh), stringResource(R.string.full_refresh_hint)) {
+                Choices(listOf("4", "8", "16", stringResource(R.string.never)), listOf(4, 8, 16, 0), settings.fullRefreshEvery) {
+                    settings.fullRefreshEvery = it
+                }
+            }
+            Setting(stringResource(R.string.turn_with), stringResource(R.string.turn_with_hint)) {
+                Choices(
+                    listOf(stringResource(R.string.taps), stringResource(R.string.keys), stringResource(R.string.both)),
+                    listOf(ReaderSettings.TURN_TAPS, ReaderSettings.TURN_KEYS, ReaderSettings.TURN_BOTH),
+                    settings.turnWith,
+                ) { settings.turnWith = it }
+            }
+            Setting(stringResource(R.string.text_darkness), stringResource(R.string.text_darkness_hint)) {
+                Choices(listOf("0", "1", "2", "3"), listOf(0, 1, 2, 3), settings.textDarkness) { settings.textDarkness = it }
+            }
+            Setting(stringResource(R.string.pages), null) {
+                Choices(
+                    listOf(stringResource(R.string.one_at_a_time), stringResource(R.string.continuous)),
+                    listOf(1, 0),
+                    if (settings.paged) 1 else 0,
+                ) { settings.paged = it == 1 }
+            }
+            Setting(stringResource(R.string.show_page_number), null) {
+                Choices(
+                    listOf(stringResource(R.string.on), stringResource(R.string.off)),
+                    listOf(1, 0),
+                    if (settings.showPageNumber) 1 else 0,
+                ) { settings.showPageNumber = it == 1 }
+            }
+            if (Epaper.panel == null) {
+                Text(stringResource(R.string.refresh_mode_hint), Modifier.padding(vertical = 12.dp), color = Grey, fontSize = 16.sp)
+            }
+            if (BuildConfig.DEBUG) {
+                SectionTitle(stringResource(R.string.diagnostics))
+                Setting(stringResource(R.string.overlay), stringResource(R.string.overlay_hint)) {
+                    Choices(
+                        listOf(stringResource(R.string.on), stringResource(R.string.off)),
+                        listOf(1, 0),
+                        if (settings.debugOverlay) 1 else 0,
+                    ) { settings.debugOverlay = it == 1 }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+        color = Ink,
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Bold,
+    )
+}
