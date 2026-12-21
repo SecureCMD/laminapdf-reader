@@ -9,6 +9,8 @@
 
 #include <laminapdf/laminapdf.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -992,6 +994,54 @@ TEST_CASE("e-paper presents final frames only, previews while fingers move") {
     CHECK(f.rec->draws > 0);
     CHECK(f.rec->clear != 0xFF000000u);
     std::filesystem::remove(path);
+}
+
+TEST_CASE("a PDF with nested PostScript if/ifelse functions loads and renders") {
+    // Reported upstream (SecureCMD/laminapdf#15): Chrome and Edge write gradient shading functions
+    // (FunctionType 4) with nested if/ifelse. Procedures compiled on their own were inlined without
+    // relocating their jumps, which turned them into loops. The file is the reporter's attachment.
+    const std::string path = std::string(LPR_TESTDATA_DIR) + "/pdfs/ps-nested-ifelse.pdf";
+    lpr_core* core = nullptr;
+    lpr_canvas* canvas = nullptr;
+    lpr_core_create(&core);
+    lpr_canvas_options o;
+    lpr_canvas_options_init(&o);
+    o.threads = 2;
+    o.tile_size = 256;
+    lpr_canvas_create(core, &o, &canvas);
+    attachBackend(canvas, std::make_unique<Recorder>());
+    lpr_canvas_resize(canvas, 600, 800);
+    std::atomic<bool> done{false};
+    std::atomic<int> status{-1};
+    std::thread worker([&] {
+        status = lpr_canvas_open_file(canvas, path.c_str(), nullptr);
+        if (status == LPR_OK) {
+            int64_t t = 1'000'000'000;
+            for (int i = 0; i < 20; ++i) {
+                waitIdle(canvas);
+                t += 16'666'667;
+                if (!(lpr_canvas_draw(canvas, t) & LPR_DRAW_AGAIN)) {
+                    waitIdle(canvas);
+                    if (!(lpr_canvas_draw(canvas, t + 16'666'667) & LPR_DRAW_AGAIN)) break;
+                }
+            }
+        }
+        done = true;
+    });
+    for (int i = 0; i < 500 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const bool finished = done.load();
+    if (finished)
+        worker.join();
+    else
+        worker.detach();  // a stuck load must not block the test process on the canvas lock
+    CHECK(finished);
+    if (finished) {
+        CHECK_EQ(status.load(), LPR_OK);
+        CHECK_EQ(lpr_canvas_page_count(canvas), 1);
+        lpr_canvas_gpu_detach(canvas, 0);
+        lpr_canvas_destroy(canvas);
+        lpr_core_destroy(core);
+    }
 }
 
 TEST_CASE("a protected document rejects wrong passwords and opens on retry, replacing the document") {
