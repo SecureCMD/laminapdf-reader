@@ -22,6 +22,7 @@ class ReaderSettings(context: Context) {
     var turnWith by intPref("turn_with", TURN_BOTH)
     var textDarkness by intPref("text_darkness", 1)
     var paged by boolPref("paged", true)
+    var spread by boolPref("spread", false)
     var showPageNumber by boolPref("show_page_number", true)
     var debugOverlay by boolPref("debug_overlay", false)
 

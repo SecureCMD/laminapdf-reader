@@ -43,6 +43,15 @@ fun SettingsScreen(settings: ReaderSettings, onClose: () -> Unit) {
                     if (settings.paged) 1 else 0,
                 ) { settings.paged = it == 1 }
             }
+            if (settings.paged) {
+                Setting(stringResource(R.string.double_page), null) {
+                    Choices(
+                        listOf(stringResource(R.string.on), stringResource(R.string.off)),
+                        listOf(1, 0),
+                        if (settings.spread) 1 else 0,
+                    ) { settings.spread = it == 1 }
+                }
+            }
             Setting(stringResource(R.string.turn_with), stringResource(R.string.turn_with_hint)) {
                 Choices(
                     listOf(stringResource(R.string.taps), stringResource(R.string.keys), stringResource(R.string.both)),

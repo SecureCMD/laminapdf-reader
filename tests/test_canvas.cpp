@@ -7,6 +7,8 @@
 
 #include <laminapdf_reader/canvas.h>
 
+#include <laminapdf/laminapdf.h>
+
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -43,15 +45,23 @@ Layout threePages() {
 struct Recorder : Backend {
     struct Texture {
         int w, h;
-        uint32_t centre;  // pixel at the centre, as stored
+        uint32_t centre;              // pixel at the centre, as stored
+        std::vector<uint32_t> pixels; // every pixel as uploaded, bleed included
+    };
+    struct Draw {
+        uint32_t texture;
+        int x, y, w, h;
     };
     std::map<uint32_t, Texture> textures;
+    std::vector<Draw> frameDraws, lastDraws;
     uint32_t next = 1;
     int frames = 0, fills = 0, draws = 0, destroyed = 0;
     float gamma = 1, saturation = 1;
     uint32_t createTexture(int w, int h, const void* px) override {
         const auto* p = static_cast<const uint32_t*>(px);
-        textures[next] = {w, h, p[size_t(h / 2) * size_t(w) + size_t(w / 2)]};
+        Texture t{w, h, p[size_t(h / 2) * size_t(w) + size_t(w / 2)], {}};
+        t.pixels.assign(p, p + size_t(w) * size_t(h));
+        textures[next] = std::move(t);
         return next++;
     }
     void destroyTexture(uint32_t t) override {
@@ -64,17 +74,19 @@ struct Recorder : Backend {
         clear = argb;
         ++frames;
         fills = draws = 0;
+        frameDraws.clear();
     }
     void fillRect(int, int, int, int, uint32_t) override { ++fills; }
-    void drawTexture(uint32_t t, int, int, int, int) override {
+    void drawTexture(uint32_t t, int x, int y, int w, int h) override {
         CHECK(textures.count(t) == 1);
         ++draws;
+        frameDraws.push_back({t, x, y, w, h});
     }
     void setTone(float g, float s) override {
         gamma = g;
         saturation = s;
     }
-    void end() override {}
+    void end() override { lastDraws = frameDraws; }
 };
 
 std::string writeTemp(const std::string& name, const std::string& bytes) {
@@ -131,6 +143,36 @@ struct Fixture {
 
 }  // namespace
 
+// A full page rendered by the engine at width pixels (what the single-page render is).
+struct EnginePage {
+    int w = 0, h = 0;
+    std::vector<uint32_t> pixels;
+};
+
+bool renderEngineTile(lp_document* doc, int pageIndex, lp_page_box box, double wPt, double hPt, int level, int tx,
+                      int ty, int tileEdge, EnginePage* out) {
+    const PageGrid g = pageGrid(box, wPt, hPt, level, tileEdge);
+    int bw = 0, bh = 0;
+    tileBitmapSize(g, tx, ty, tileEdge, &bw, &bh);
+    out->w = bw;
+    out->h = bh;
+    out->pixels.assign(size_t(bw) * size_t(bh), 0xFFFFFFFFu);
+    lp_page* page = nullptr;
+    lp_load_options lo;
+    lp_load_options_init(&lo);
+    lo.text = 0;
+    if (lp_page_load(doc, pageIndex, &lo, &page) != LP_OK) return false;
+    lp_render_params rp;
+    lp_render_params_init(&rp);
+    tileMatrix(box, g, tx, ty, tileEdge, rp.matrix);
+    rp.background = 0xFFFFFFFFu;
+    rp.threads = 1;
+    lp_bitmap bm{out->pixels.data(), bw, bh, size_t(bw) * 4, LP_PIXEL_NATIVE};
+    const lp_status st = lp_page_render(page, &rp, &bm);
+    lp_page_close(page);
+    return st == LP_OK;
+}
+
 TEST_CASE("layout stacks pages centred") {
     Layout l = threePages();
     CHECK_EQ(l.count(), 3);
@@ -149,6 +191,96 @@ TEST_CASE("layout stacks pages centred") {
     CHECK_EQ(b, 2);
     l.pagesIn(805, 810, &a, &b);  // the gap between pages 0 and 1
     CHECK(a > b);
+}
+
+TEST_CASE("spread layout puts the cover alone and the pairs side by side") {
+    Layout l;
+    l.set(std::vector<double>(5, 612), std::vector<double>(5, 792));
+    CHECK_EQ(l.slotCount(), 5);  // continuous: one page per slot
+    CHECK_EQ(l.slotOf(2), 2);
+    l.setSpread(true);
+    CHECK_EQ(l.slotCount(), 3);  // 0 | (1,2) | (3,4)
+    CHECK_EQ(l.slotOf(0), 0);
+    CHECK_EQ(l.slotOf(1), 1);
+    CHECK_EQ(l.slotOf(2), 1);
+    CHECK_EQ(l.slotOf(3), 2);
+    CHECK_EQ(l.slotOf(4), 2);
+    int f = -1, last = -1;
+    l.slotRange(0, &f, &last);
+    CHECK_EQ(f, 0);
+    CHECK_EQ(last, 0);
+    l.slotRange(1, &f, &last);
+    CHECK_EQ(f, 1);
+    CHECK_EQ(last, 2);
+    l.slotRange(2, &f, &last);
+    CHECK_EQ(f, 3);
+    CHECK_EQ(last, 4);
+    l.slotRange(3, &f, &last);
+    CHECK(f > last);  // past the end
+    const double centre = l.width() / 2;
+    CHECK(near(l.page(0).x + 306, centre));  // the cover is centred alone
+    CHECK(near(l.page(2).x - l.page(1).right(), Layout::kGap));
+    CHECK(near(l.page(1).y, l.page(2).y));
+    CHECK(near(l.page(1).x + (l.page(2).right() - l.page(1).x) / 2, centre));
+    CHECK(near(l.slotRect(1).w, 612 * 2 + Layout::kGap));
+    CHECK(near(l.slotRect(2).x, l.page(3).x));
+    l.setSpread(false);
+    CHECK(near(l.width(), 612 + 2 * Layout::kGap));
+    CHECK(near(l.page(1).y, Layout::kGap * 2 + 792));
+}
+
+TEST_CASE("paged spread camera fits the pair and turns slot by slot") {
+    Layout l;
+    l.set(std::vector<double>(5, 612), std::vector<double>(5, 792));
+    l.setSpread(true);
+    Camera c;
+    c.setLayout(&l);
+    c.setPaged(true);
+    c.setSpread(true);
+    c.resize(800, 600);
+    c.goToPage(0);
+    CHECK_EQ(c.page(), 0);
+    CHECK(near(c.zoom(), std::min(800 / 612.0, 600 / 792.0)));  // the cover alone
+    double t = 1;
+    auto tap = [&](double x, double y) {
+        c.touch({{1, x, y}}, t, false);
+        t += 0.1;
+        Camera::Action a = c.touch({}, t, false);
+        t += 1;
+        return a;
+    };
+    CHECK(tap(750, 300) == Camera::Action::None);
+    CHECK_EQ(c.page(), 1);  // the pair (1, 2)
+    CHECK(near(c.zoom(), 800 / (612 * 2 + Layout::kGap)));
+    CHECK(tap(50, 300) == Camera::Action::None);
+    CHECK_EQ(c.page(), 0);
+    CHECK(tap(750, 300) == Camera::Action::None);
+    CHECK(tap(750, 300) == Camera::Action::None);
+    CHECK_EQ(c.page(), 3);  // the pair (3, 4)
+    CHECK(tap(50, 300) == Camera::Action::None);
+    CHECK_EQ(c.page(), 1);
+    // Page 2 lives in the same slot as page 1: the pair is framed, not the single page.
+    c.goToPage(2);
+    CHECK_EQ(c.page(), 2);
+    CHECK(near(c.zoom(), 800 / (612 * 2 + Layout::kGap)));
+    // Zoomed in, turns step across the pair screen by screen before moving to the next slot.
+    c.goToPage(1);
+    c.zoomAround(2, 400, 300);
+    CHECK(c.zoom() > c.fitPageZoom());
+    const double startX = c.x(), startY = c.y();
+    int steps = 0;
+    while (c.page() == 1 && steps < 12) {
+        c.turn(+1);
+        ++steps;
+    }
+    CHECK(steps >= 2);      // the pair is read in more than one screen
+    CHECK_EQ(c.page(), 3);  // then the next slot
+    CHECK(c.x() != startX || c.y() != startY);
+    // Continuous mode ignores spread: its camera is fit width on the vertical layout.
+    c.setSpread(false);
+    l.setSpread(false);
+    c.setPaged(false);
+    CHECK(near(c.zoom(), c.fitWidthZoom(), 1e-9));
 }
 
 TEST_CASE("tile levels and grids") {
@@ -321,6 +453,111 @@ TEST_CASE("cancel stops a gesture without a fling") {
     c.touch({{1, 200, 150}}, 0.01, false);
     c.touch({}, 0.011, true);
     CHECK(!c.animating());
+}
+
+TEST_CASE("spread draws the pair (1,2) with the individual pages' tiles bit for bit") {
+    const std::string content =
+        "0 0 1 rg 72 72 400 200 re f 1 0 0 rg 100 350 250 180 re f 0 1 0 rg 380 500 150 150 re f";
+    const std::string path = writeTemp("lpr_canvas_spread.pdf", lpr::test::makePdf(5, "Spread", 612, 792, content));
+    Fixture f;
+    lpr_canvas_resize(f.canvas, 800, 600);
+    lpr_canvas_set_paged(f.canvas, 1);
+    lpr_canvas_set_spread(f.canvas, 1);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    lpr_canvas_go_to_page(f.canvas, 1);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    lpr_canvas_stats s;
+    lpr_canvas_stats_init(&s);
+    lpr_canvas_get_stats(f.canvas, &s);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 1);
+    CHECK_EQ(s.first_visible_page, 1);
+    const double z = std::min(800.0 / (612 * 2 + Layout::kGap), 600.0 / 792.0);
+    CHECK(near(s.zoom, z, 1e-4));
+
+    // The layout and view of the pair (1, 2), as the canvas framed it.
+    Layout l;
+    l.set(std::vector<double>(5, 612), std::vector<double>(5, 792));
+    l.setSpread(true);
+    const Rect slot = l.slotRect(1);
+    const double viewW = 800 / z, viewH = 600 / z;
+    const double vx = slot.x + (slot.w - viewW) / 2, vy = slot.y + (slot.h - viewH) / 2;
+    auto toScreen = [&](const Rect& r, int* x, int* y, int* w, int* h) {
+        const int x0 = int(std::round((r.x - vx) * z)), y0 = int(std::round((r.y - vy) * z));
+        const int x1 = int(std::round((r.right() - vx) * z)), y1 = int(std::round((r.bottom() - vy) * z));
+        *x = x0, *y = y0, *w = x1 - x0, *h = y1 - y0;
+    };
+
+    // The individual renders of the tiles of pages 1 and 2 that the pair shows, at the canvas tile edge.
+    lp_context* ctx = nullptr;
+    lp_context_options co;
+    lp_context_options_init(&co);
+    CHECK_EQ(lp_context_create(&co, &ctx), LP_OK);
+    lp_document* doc = nullptr;
+    CHECK_EQ(lp_document_open_file(ctx, path.c_str(), nullptr, &doc), LP_OK);
+    struct Candidate {
+        int page, level, tx, ty;
+        int x, y, w, h;
+        EnginePage bitmap;
+    };
+    std::vector<Candidate> candidates;
+    const int T = 256;
+    const int target = levelFor(z);
+    const int base = std::clamp(int(std::floor(2 * std::log2(256.0 / (l.width() - 2 * Layout::kGap)))), kMinLevel,
+                                kMaxLevel);
+    for (int p : {1, 2}) {
+        lp_page_box box;
+        lp_page_box_init(&box);
+        CHECK_EQ(lp_document_page_box(doc, p, &box), LP_OK);
+        const Rect pr = l.page(p);
+        for (int level : {base, target}) {
+            const PageGrid g = pageGrid(box, 612, 792, level, T);
+            for (int ty = 0; ty < g.rows; ++ty)
+                for (int tx = 0; tx < g.columns; ++tx) {
+                    const Rect tr = tileRect(pr, g, tx, ty, T);
+                    if (!tr.intersects({vx, vy, viewW, viewH})) continue;
+                    Candidate c{p, level, tx, ty, 0, 0, 0, 0, {}};
+                    toScreen(tr, &c.x, &c.y, &c.w, &c.h);
+                    CHECK(renderEngineTile(doc, p, box, 612, 792, level, tx, ty, T, &c.bitmap));
+                    candidates.push_back(std::move(c));
+                }
+        }
+    }
+    // Every tile the pair draws is one of those individual page tiles, bit for bit, in its page's place.
+    CHECK(f.rec->lastDraws.size() >= 2);
+    bool sawPage1 = false, sawPage2 = false;
+    std::vector<bool> seen(candidates.size(), false);
+    for (const auto& d : f.rec->lastDraws) {
+        const auto& tex = f.rec->textures.at(d.texture);
+        bool matched = false;
+        for (size_t i = 0; i < candidates.size() && !matched; ++i) {
+            const Candidate& c = candidates[i];
+            if (seen[i]) continue;
+            if (c.x != d.x || c.y != d.y || c.w != d.w || c.h != d.h) continue;
+            if (tex.w != c.bitmap.w || tex.h != c.bitmap.h) continue;
+            if (tex.pixels != c.bitmap.pixels) continue;
+            seen[i] = true;
+            matched = true;
+            if (c.page == 1) sawPage1 = true;
+            if (c.page == 2) sawPage2 = true;
+        }
+        CHECK(matched);
+    }
+    CHECK(sawPage1);
+    CHECK(sawPage2);
+    int page1Right = -1, page2Left = 1 << 30;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        if (!seen[i]) continue;
+        if (candidates[i].page == 1) page1Right = std::max(page1Right, candidates[i].x + candidates[i].w);
+        if (candidates[i].page == 2) page2Left = std::min(page2Left, candidates[i].x);
+    }
+    CHECK(page1Right > 0);
+    CHECK(page2Left < (1 << 30));
+    CHECK(page2Left >= page1Right);
+    CHECK(std::abs((page2Left - page1Right) - Layout::kGap * z) <= 2);  // the gap between the pages
+    lp_document_close(doc);
+    lp_context_destroy(ctx);
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("canvas renders tiles and composes them") {

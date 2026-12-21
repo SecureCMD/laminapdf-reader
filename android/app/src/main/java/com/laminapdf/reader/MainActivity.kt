@@ -221,7 +221,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
     val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
 
     // Display settings go to the canvas whenever they change.
-    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.turnWith, view) {
+    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.spread, settings.turnWith, view) {
         canvas.setDisplay(
             epaper = epaper,
             fullRefreshEvery = settings.fullRefreshEvery,
@@ -231,6 +231,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
             previewMs = Epaper.tuning.previewMs,
         )
         canvas.setPaged(settings.paged)
+        canvas.setSpread(!epaper && settings.spread)  // a tablet LCD reading mode; e-paper stays single page
         canvas.setTapTurns(settings.turnWith != ReaderSettings.TURN_KEYS)
         view?.panel = if (epaper) Epaper.panel else null
         page = canvas.currentPage

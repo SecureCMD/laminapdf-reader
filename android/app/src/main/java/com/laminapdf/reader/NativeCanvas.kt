@@ -60,6 +60,9 @@ class NativeCanvas(
 
     /** Continuous: a centre tap sends [onMenu] (paged screens and e-paper open the menu anyway). */
     fun setTapMenu(on: Boolean) = nativeSetTapMenu(handle, on)
+
+    /** Paged: two pages side by side (the cover alone, then pairs); ignored in continuous mode. */
+    fun setSpread(on: Boolean) = nativeSetSpread(handle, on)
     fun turn(delta: Int) = nativeTurn(handle, delta)
     fun goToPage(page: Int) = nativeGoToPage(handle, page)
 
@@ -206,6 +209,7 @@ class NativeCanvas(
     private external fun nativeSetPaged(handle: Long, paged: Boolean)
     private external fun nativeSetTapTurns(handle: Long, on: Boolean)
     private external fun nativeSetTapMenu(handle: Long, on: Boolean)
+    private external fun nativeSetSpread(handle: Long, on: Boolean)
     private external fun nativeTurn(handle: Long, delta: Int)
     private external fun nativeGoToPage(handle: Long, page: Int)
     private external fun nativeCurrentPage(handle: Long): Int

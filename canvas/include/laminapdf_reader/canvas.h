@@ -67,6 +67,10 @@ int lpr_canvas_page_count(const lpr_canvas* canvas);
 void lpr_canvas_set_paged(lpr_canvas* canvas, int paged);
 /* Paged: whether taps on the side zones turn pages (on by default; off when pages turn with keys only). */
 void lpr_canvas_set_tap_turns(lpr_canvas* canvas, int on);
+/* Paged: two pages side by side (spread). Slot 0 is page 0 alone; slot n > 0 holds pages (2n-1, 2n)
+   centred horizontally with kGap between them. Taps, swipes, turn(), goToPage() and fit() work on slots;
+   ignored in continuous mode. Off by default. */
+void lpr_canvas_set_spread(lpr_canvas* canvas, int on);
 /* Continuous: whether a tap in the centre sends LPR_EVENT_MENU (off by default; e-paper turns it on by
    itself). Paged screens always open the menu with a centre tap. */
 void lpr_canvas_set_tap_menu(lpr_canvas* canvas, int on);

@@ -56,6 +56,10 @@ public:
     // Reading mode. Switching keeps the page at the top of the screen.
     void setPaged(bool paged);
     bool paged() const { return paged_; }
+    // Paged spread: two pages side by side (the slot of the page read: page 0 alone, then pairs). The
+    // layout must already be in spread shape when this changes.
+    void setSpread(bool on);
+    bool spread() const { return spread_; }
     // The page read: in paged mode the page on screen, otherwise the first page at the top of the screen.
     int page() const;
     // Next (+1) or previous (-1) screen in reading order: a step across a zoomed page, else the next page.
@@ -104,6 +108,7 @@ private:
 
     const Layout* layout_ = nullptr;
     bool paged_ = false;
+    bool spread_ = false;  // paged mode: pages shown in slots of one (cover) or two side by side
     int page_ = 0;  // paged mode
     int vw_ = 1, vh_ = 1;
     double x_ = 0, y_ = 0, zoom_ = 1;

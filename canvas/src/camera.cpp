@@ -36,7 +36,7 @@ void Camera::resize(int w, int h) {
 
 double Camera::fitPageZoom() const {
     if (!layout_ || layout_->count() == 0) return fitWidthZoom();
-    const Rect& r = layout_->page(std::clamp(page_, 0, layout_->count() - 1));
+    const Rect r = bounds();
     return std::min(vw_ / r.w, vh_ / r.h);
 }
 
@@ -47,7 +47,13 @@ double Camera::minZoom() const {
 void Camera::fitPage() {
     flinging_ = zooming_ = false;
     zoom_ = fitPageZoom();
-    clamp();  // centres the page
+    clamp();  // centres the page (or the pair in spread)
+}
+
+void Camera::setSpread(bool on) {
+    if (spread_ == on) return;
+    spread_ = on;
+    if (paged_ && layout_ && layout_->count() > 0) fitPage();
 }
 
 int Camera::page() const {
@@ -105,25 +111,40 @@ void Camera::turn(int delta) {
         panBy(0, -double(delta) * vh_ * (1 - stepOverlap));
         return;
     }
-    const Rect& r = layout_->page(page_);
+    // The slot read: one page, or the pair in spread. Turns move across it screen by screen, then to the
+    // next or previous slot.
+    const Rect r = bounds();
     const double viewW = vw_ / zoom_, viewH = vh_ / zoom_, eps = 0.5 / zoom_;
     const double stepX = viewW * (1 - stepOverlap), stepY = viewH * (1 - stepOverlap);
-    // Reading order across a zoomed page: left to right, then the next row from the left.
+    const int slot = layout_->slotOf(page_);
+    auto slotPages = [&](int s, int* first, int* last) {
+        if (!spread_) {
+            *first = *last = s;
+            return s >= 0 && s < layout_->count();
+        }
+        layout_->slotRange(s, first, last);
+        return *first <= *last;
+    };
+    // Reading order across a zoomed slot: left to right, then the next row from the left.
     if (delta > 0) {
         if (x_ + viewW < r.right() - eps) {
             x_ += stepX;
         } else if (y_ + viewH < r.bottom() - eps) {
             x_ = r.x;
             y_ += stepY;
-        } else if (page_ + 1 < layout_->count()) {
-            const bool atFit = zoom_ <= fitPageZoom() * 1.001;
-            ++page_;
-            if (atFit) {
-                fitPage();
-                return;
+        } else {
+            int first, last;
+            if (slotPages(slot + 1, &first, &last)) {
+                const bool atFit = zoom_ <= fitPageZoom() * 1.001;
+                page_ = first;
+                if (atFit) {
+                    fitPage();
+                    return;
+                }
+                const Rect nr = bounds();
+                x_ = nr.x;
+                y_ = nr.y;
             }
-            x_ = layout_->page(page_).x;
-            y_ = layout_->page(page_).y;
         }
     } else {
         if (x_ > r.x + eps) {
@@ -131,15 +152,19 @@ void Camera::turn(int delta) {
         } else if (y_ > r.y + eps) {
             x_ = r.right();
             y_ -= stepY;
-        } else if (page_ > 0) {
-            const bool atFit = zoom_ <= fitPageZoom() * 1.001;
-            --page_;
-            if (atFit) {
-                fitPage();
-                return;
+        } else {
+            int first, last;
+            if (slotPages(slot - 1, &first, &last)) {
+                const bool atFit = zoom_ <= fitPageZoom() * 1.001;
+                page_ = first;
+                if (atFit) {
+                    fitPage();
+                    return;
+                }
+                const Rect nr = bounds();
+                x_ = nr.right();
+                y_ = nr.bottom();
             }
-            x_ = layout_->page(page_).right();
-            y_ = layout_->page(page_).bottom();
         }
     }
     clamp();
@@ -181,7 +206,10 @@ void Camera::panBy(double dxPx, double dyPx) {
 }
 
 Rect Camera::bounds() const {
-    if (paged_ && layout_->count() > 0) return layout_->page(std::clamp(page_, 0, layout_->count() - 1));
+    if (paged_ && layout_ && layout_->count() > 0) {
+        const int p = std::clamp(page_, 0, layout_->count() - 1);
+        return spread_ ? layout_->slotRect(p) : layout_->page(p);
+    }
     return {0, 0, layout_->width(), layout_->height()};
 }
 

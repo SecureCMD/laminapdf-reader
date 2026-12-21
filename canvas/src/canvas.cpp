@@ -121,6 +121,7 @@ struct lpr_canvas {
     Camera camera;
     lpr_canvas_display display{};
     bool tapMenuWanted = false;  // continuous: the shell asked for a centre tap to open the menu
+    bool spreadWanted = false;   // paged: two pages side by side (the layout only takes it when paged)
     bool refreshWanted = false, fullWanted = false;
     int lastDirection = 0;  // last page change: +1 forward, -1 backward
 
@@ -621,7 +622,14 @@ void lpr_canvas_trim(lpr_canvas* c, int level) {
 }
 
 void lpr_canvas_set_paged(lpr_canvas* c, int paged) {
-    if (c) command(c, [&](Camera& cam) { cam.setPaged(paged != 0); });
+    if (!c) return;
+    command(c, [&](Camera& cam) {
+        // Spread only applies to paged; the layout takes its shape before the camera switches.
+        const bool on = c->spreadWanted && paged != 0;
+        if (c->layout.spread() != on) c->layout.setSpread(on);
+        cam.setSpread(on);
+        cam.setPaged(paged != 0);
+    });
 }
 
 void lpr_canvas_set_tap_turns(lpr_canvas* c, int on) {
@@ -635,6 +643,19 @@ void lpr_canvas_set_tap_menu(lpr_canvas* c, int on) {
     std::lock_guard<std::mutex> lock(c->inputMutex);
     c->tapMenuWanted = on != 0;
     c->camera.tapMenu = c->tapMenuWanted || c->display.epaper != 0;
+}
+
+void lpr_canvas_set_spread(lpr_canvas* c, int on) {
+    if (!c) return;
+    {
+        std::lock_guard<std::mutex> lock(c->inputMutex);
+        c->spreadWanted = on != 0;
+        const bool effective = c->spreadWanted && c->camera.paged();
+        if (c->layout.spread() != effective) c->layout.setSpread(effective);
+        c->camera.setSpread(effective);
+        c->refreshWanted = true;
+    }
+    if (c->options.wake) c->options.wake(c->options.wake_user);
 }
 
 void lpr_canvas_turn(lpr_canvas* c, int delta) {
@@ -940,8 +961,8 @@ int lpr_canvas_outline_current(lpr_canvas* c, const lpr_outline* o) {
     const Rect v = c->camera.visible();
     double point = v.y + 0.25 * v.h;
     if (c->camera.paged()) {
-        const Rect& p = layout.page(std::clamp(c->camera.page(), 0, layout.count() - 1));
-        point = std::min(v.y + v.h, p.y + p.h) - 1e-3;  // all of the page on screen counts as read
+        const Rect p = layout.slotRect(std::clamp(c->camera.page(), 0, layout.count() - 1));
+        point = std::min(v.y + v.h, p.y + p.h) - 1e-3;  // all of the page (or pair) on screen counts as read
     }
     int best = -1;
     double bestAt = -1;
@@ -1136,7 +1157,8 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     c->level = target;
     int first = 0, last = -1;
     if (cam.paged() && c->layout.count() > 0) {
-        first = last = cam.page();  // only the page read, even where the screen shows past its edges
+        // Only the slot read (one page, or the pair in spread), even where the screen shows past its edges.
+        c->layout.slotRange(c->layout.slotOf(cam.page()), &first, &last);
     } else {
         c->layout.pagesIn(view.y, view.bottom(), &first, &last);
     }
@@ -1387,12 +1409,13 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         // The rest of a zoomed page, then the next and previous pages, so that turns show at once.
         // A page of another size opens at its own fit, so at the level of that fit.
         const int p = cam.page();
+        const int slot = c->layout.slotOf(p);
         const bool atFit = z <= cam.fitPageZoom() * 1.001;
         if (still && !atFit) {
-            // A zoomed page: the screens around this one (the next steps in reading order), not the whole
+            // A zoomed slot: the screens around this one (the next steps in reading order), not the whole
             // page, which at a deep zoom is hundreds of tiles.
             const Rect around{view.x - view.w, view.y - view.h, view.w * 3, view.h * 3};
-            addTiles(p, target, around, pre);
+            for (int i = first; i <= last; ++i) addTiles(i, target, around, pre);
         }
         auto prefetchPage = [&](int n) {
             if (n < 0 || n >= c->layout.count()) return;
@@ -1410,10 +1433,15 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
                 addTiles(n, level, landing, pre);
             }
         };
-        // The next page and the previous one, then the page after the next in the direction of travel.
-        prefetchPage(p + dir);
-        prefetchPage(p - dir);
-        prefetchPage(p + 2 * dir);
+        auto prefetchSlot = [&](int s) {
+            int f, l;
+            c->layout.slotRange(s, &f, &l);
+            for (int n = f; n <= l; ++n) prefetchPage(n);
+        };
+        // The next slot and the previous one, then the one after the next in the direction of travel.
+        prefetchSlot(slot + dir);
+        prefetchSlot(slot - dir);
+        prefetchSlot(slot + 2 * dir);
     } else {
         // Two screens ahead in the direction of travel (down when at rest) and one behind.
         for (int offset : {dir, 2 * dir, -dir}) {
