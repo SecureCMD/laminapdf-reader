@@ -58,7 +58,7 @@ final class InkUITests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 15))
         done.tap()
         XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 3))
-        app.buttons["‹ Library"].tap()
+        app.buttons["Library"].tap()
         let tiles = app.staticTexts.matching(NSPredicate(format: "label == 'rw'"))
         XCTAssertTrue(tiles.firstMatch.waitForExistence(timeout: 10))
         attach(app, "library")
@@ -66,7 +66,7 @@ final class InkUITests: XCTestCase {
         // Opened again (its new bytes): no new entry.
         tiles.firstMatch.tap()
         XCTAssertTrue(app.buttons["Pen"].waitForExistence(timeout: 15))
-        app.buttons["‹ Library"].tap()
+        app.buttons["Library"].tap()
         XCTAssertTrue(tiles.firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(tiles.count, before)
     }

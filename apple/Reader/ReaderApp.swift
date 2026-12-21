@@ -411,19 +411,27 @@ final class ReaderModel: ObservableObject {
     private func remember(_ url: URL, pages: Int, fingerprint: String) -> Recent? {
         guard let bookmark = try? url.bookmarkData() else { return nil }
         let name = url.deletingPathExtension().lastPathComponent
-        // The same document keeps its entry (and its picture): found by its bytes, or for entries saved before
+        // The same document keeps its entry (and its picture): found by its bytes; else the entry of the same file
+        // whose bytes changed (rewritten by another app or a sync), as on Android; else, for entries saved before
         // fingerprints, by name and page count.
+        let path = url.standardizedFileURL.path
         let index = recents.firstIndex { !fingerprint.isEmpty && $0.fingerprint == fingerprint }
+            ?? recents.firstIndex { r in
+                var stale = false
+                return (try? URL(resolvingBookmarkData: r.bookmark, bookmarkDataIsStale: &stale))?
+                    .standardizedFileURL.path == path
+            }
             ?? recents.firstIndex { $0.fingerprint.isEmpty && $0.name == name && $0.pages == pages }
         let previous = index.map { recents.remove(at: $0) }
+        let sameBytes = previous?.fingerprint == fingerprint || previous?.fingerprint.isEmpty == true
         var recent = Recent(id: previous?.id ?? UUID(), name: name, bookmark: bookmark, pages: pages, opened: Date(),
                             fingerprint: fingerprint)
-        recent.page = previous?.page ?? 0
-        recent.y = previous?.y ?? 0
+        recent.page = sameBytes ? previous?.page ?? 0 : 0
+        recent.y = sameBytes ? previous?.y ?? 0 : 0
         recent.pinned = previous?.pinned ?? false
         recents.insert(recent, at: 0)
         unavailable.remove(recent.id)
-        if previous == nil { Thumbnails.shared.make(recent.id, url: url) }
+        if previous == nil || !sameBytes { Thumbnails.shared.make(recent.id, url: url) }
         // Unpinned entries beyond the limit go, the oldest first.
         let extra = recents.filter { !$0.pinned }.sorted { $0.opened > $1.opened }.dropFirst(60)
         for r in extra {
