@@ -24,6 +24,8 @@ class ReaderSettings(context: Context) {
     var paged by boolPref("paged", true)
     var spread by boolPref("spread", false)
     var nightMode by boolPref("night_mode", false)
+    /** Search flags: bit 0 match case, bit 1 match diacritics, bit 2 whole words. 0 = insensitive. */
+    var searchFlags by intPref("search_flags", 0)
     var brightness by intPref("brightness", 0)
     var showPageNumber by boolPref("show_page_number", true)
     var debugOverlay by boolPref("debug_overlay", false)

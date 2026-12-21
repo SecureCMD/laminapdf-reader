@@ -28,12 +28,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
@@ -62,6 +65,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -360,7 +366,9 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
         delay(500)
         saveView()
     }
+    var highlightRun by remember { mutableStateOf(0) }
     fun clearSearchState() {
+        highlightRun++
         canvas.cancelSearch()
         hits.clear()
         hitIndex = -1
@@ -376,7 +384,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
         }
         val last = minOf(pageCount - 1, first + 499)
         nextSearchPage = last + 1
-        canvas.search(query, 0, first, last)
+        canvas.search(query, settings.searchFlags, first, last)
     }
     fun closeSearch() {
         searchOpen = false
@@ -387,22 +395,63 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
         if (i < 0 || i >= hits.size) return
         val h = hits[i]
         hitIndex = i
-        val quads = canvas.matchQuads(h.page, query, 0, h.matchIndex)
-        if (quads.isNotEmpty()) {
-            canvas.setHighlight(h.page, quads)
-            var ys = 0f
-            for (k in 0 until 4) ys += quads[k * 2 + 1]
-            canvas.goTo(h.page, (ys / 4f).coerceIn(0f, 0.95f))
-        } else {
-            canvas.setHighlight(h.page, FloatArray(0))
-            canvas.goTo(h.page, 0f)
-        }
-        if (epaper) {
-            searchOpen = false
-            canvas.refresh(full = true)
+        val flags = settings.searchFlags
+        // Every match of the page is highlighted, not only the active one. The engine reports each
+        // match's character index on the page (matchIndex) and its length (matchCount); the hits found
+        // on the page give every match to draw. A page with thousands of matches cannot flood the
+        // highlight buffer: at most 100 matches and 500 quads (4000 floats).
+        // N calls to matchQuads take hundreds of ms on a dense page on the SHIELD, so they run off the
+        // main thread; a newer openHit (or closing the search) discards the result.
+        val run = ++highlightRun
+        val page = h.page
+        val activeIndex = h.matchIndex
+        val text = query
+        val indices = hits.filter { it.page == page }.take(HIGHLIGHT_MAX_MATCHES).map { it.matchIndex }
+        scope.launch {
+            val started = System.nanoTime()
+            val buf = FloatArray(HIGHLIGHT_MAX_QUADS * 8)
+            var filled = 0
+            var active = FloatArray(0)
+            val (quads, centre) = withContext(Dispatchers.Default) {
+                for (mi in indices) {
+                    val q = canvas.matchQuads(page, text, flags, mi)
+                    if (mi == activeIndex) active = q
+                    if (filled >= buf.size) continue
+                    val n = minOf(q.size, buf.size - filled)
+                    if (n > 0) {
+                        System.arraycopy(q, 0, buf, filled, n)
+                        filled += n
+                    }
+                }
+                if (active.isEmpty()) active = canvas.matchQuads(page, text, flags, activeIndex)
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000.0
+                android.util.Log.i(
+                    "LaminaReader",
+                    "search highlight page ${page + 1}: ${indices.size} matches, ${filled / 8} quads, %.1f ms".format(elapsedMs),
+                )
+                Pair(if (filled == buf.size) buf else buf.copyOf(filled), active)
+            }
+            if (run != highlightRun) return@launch
+            if (quads.isNotEmpty()) {
+                canvas.setHighlight(page, quads)
+                if (centre.isNotEmpty()) {
+                    var ys = 0f
+                    for (k in 0 until 4) ys += centre[k * 2 + 1]
+                    canvas.goTo(page, (ys / 4f).coerceIn(0f, 0.95f))
+                } else {
+                    canvas.goTo(page, 0f)
+                }
+            } else {
+                canvas.setHighlight(page, FloatArray(0))
+                canvas.goTo(page, 0f)
+            }
+            if (epaper) {
+                searchOpen = false
+                canvas.refresh(full = true)
+            }
         }
     }
-    LaunchedEffect(searchOpen, query) {
+    LaunchedEffect(searchOpen, query, settings.searchFlags) {
         if (!searchOpen) return@LaunchedEffect
         clearSearchState()
         if (query.isBlank()) return@LaunchedEffect
@@ -621,6 +670,8 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
                     SearchPanel(
                         query = query,
                         onQueryChange = { query = it },
+                        flags = settings.searchFlags,
+                        onFlagsChange = { settings.searchFlags = it },
                         hits = hits,
                         current = hitIndex,
                         hasMore = nextSearchPage < pageCount,
@@ -843,6 +894,9 @@ class PageThumbnails(private val canvas: NativeCanvas) {
     }
 }
 
+private const val HIGHLIGHT_MAX_MATCHES = 100
+private const val HIGHLIGHT_MAX_QUADS = 500
+
 private data class SearchHit(
     val page: Int,
     val matchIndex: Int,
@@ -857,6 +911,8 @@ private data class SearchHit(
 private fun SearchPanel(
     query: String,
     onQueryChange: (String) -> Unit,
+    flags: Int,
+    onFlagsChange: (Int) -> Unit,
     hits: List<SearchHit>,
     current: Int,
     hasMore: Boolean,
@@ -867,7 +923,12 @@ private fun SearchPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier.background(MaterialTheme.colorScheme.surface).padding(8.dp)) {
+    Column(
+        modifier.background(MaterialTheme.colorScheme.surface)
+            // The panel covers the page: taps on its empty areas must not reach the canvas.
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+            .padding(8.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = query,
@@ -877,6 +938,26 @@ private fun SearchPanel(
                 placeholder = { Text(stringResource(R.string.search_hint), fontSize = 14.sp) },
             )
             TextButton(onClick = onClose) { Text(stringResource(R.string.close)) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SearchToggle(
+                label = "Aa",
+                description = stringResource(R.string.search_match_case),
+                checked = flags and 1 != 0,
+                onToggle = { onFlagsChange(flags xor 1) },
+            )
+            SearchToggle(
+                label = "abc",
+                description = stringResource(R.string.search_whole_word),
+                checked = flags and 4 != 0,
+                onToggle = { onFlagsChange(flags xor 4) },
+            )
+            SearchToggle(
+                label = "é",
+                description = stringResource(R.string.search_diacritics),
+                checked = flags and 2 != 0,
+                onToggle = { onFlagsChange(flags xor 2) },
+            )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onPrev, enabled = hits.isNotEmpty()) { Text(stringResource(R.string.previous)) }
@@ -901,6 +982,28 @@ private fun SearchPanel(
                 }
             }
         }
+    }
+}
+
+/** A compact search option toggle with an accessible label (Aa: case, abc: whole words, é: diacritics). */
+@Composable
+private fun SearchToggle(label: String, description: String, checked: Boolean, onToggle: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        Modifier.height(40.dp)
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
+            .border(1.dp, if (checked) cs.primary else cs.outlineVariant, RoundedCornerShape(8.dp))
+            .background(if (checked) cs.primaryContainer else cs.surface, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (checked) cs.primary else cs.onSurface,
+            fontSize = 15.sp,
+            fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
+        )
     }
 }
 

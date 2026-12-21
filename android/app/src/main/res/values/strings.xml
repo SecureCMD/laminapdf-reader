@@ -31,6 +31,9 @@
     <string name="search">Search</string>
     <string name="search_hint">Search in document</string>
     <string name="search_more">Search more</string>
+    <string name="search_match_case">Match case</string>
+    <string name="search_whole_word">Whole words only</string>
+    <string name="search_diacritics">Match diacritics</string>
     <string name="previous">Previous</string>
     <string name="next">Next</string>
     <string name="go_to_page">Go to page</string>
