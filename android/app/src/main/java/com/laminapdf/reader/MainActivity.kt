@@ -230,7 +230,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
             saturation = 1f,
             previewMs = Epaper.tuning.previewMs,
         )
-        canvas.setPaged(epaper && settings.paged)
+        canvas.setPaged(settings.paged)
         canvas.setTapTurns(settings.turnWith != ReaderSettings.TURN_KEYS)
         view?.panel = if (epaper) Epaper.panel else null
         page = canvas.currentPage
@@ -249,7 +249,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
         if (pos.size < 4) return
         val p = pos[0].toInt()
         if (p !in 0 until pageCount) return
-        settings.savePos(fingerprint, p, pos[1], pos[2], pos[3], epaper && settings.paged)
+        settings.savePos(fingerprint, p, pos[1], pos[2], pos[3], settings.paged)
     }
     // A large page can take a long time to load and render: the canvas presents blank frames meanwhile,
     // so wait for a presented frame with a tile on the GPU (tiles_cached, presents) before hiding the

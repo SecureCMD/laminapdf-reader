@@ -36,6 +36,20 @@ fun SettingsScreen(settings: ReaderSettings, onClose: () -> Unit) {
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
             SectionTitle(stringResource(R.string.reading))
+            Setting(stringResource(R.string.pages), null) {
+                Choices(
+                    listOf(stringResource(R.string.one_at_a_time), stringResource(R.string.continuous)),
+                    listOf(1, 0),
+                    if (settings.paged) 1 else 0,
+                ) { settings.paged = it == 1 }
+            }
+            Setting(stringResource(R.string.turn_with), stringResource(R.string.turn_with_hint)) {
+                Choices(
+                    listOf(stringResource(R.string.taps), stringResource(R.string.keys), stringResource(R.string.both)),
+                    listOf(ReaderSettings.TURN_TAPS, ReaderSettings.TURN_KEYS, ReaderSettings.TURN_BOTH),
+                    settings.turnWith,
+                ) { settings.turnWith = it }
+            }
             Setting(
                 stringResource(R.string.epaper_mode),
                 stringResource(if (Epaper.detected) R.string.epaper_detected else R.string.epaper_not_detected),
@@ -52,22 +66,8 @@ fun SettingsScreen(settings: ReaderSettings, onClose: () -> Unit) {
                     settings.fullRefreshEvery = it
                 }
             }
-            Setting(stringResource(R.string.turn_with), stringResource(R.string.turn_with_hint)) {
-                Choices(
-                    listOf(stringResource(R.string.taps), stringResource(R.string.keys), stringResource(R.string.both)),
-                    listOf(ReaderSettings.TURN_TAPS, ReaderSettings.TURN_KEYS, ReaderSettings.TURN_BOTH),
-                    settings.turnWith,
-                ) { settings.turnWith = it }
-            }
             Setting(stringResource(R.string.text_darkness), stringResource(R.string.text_darkness_hint)) {
                 Choices(listOf("0", "1", "2", "3"), listOf(0, 1, 2, 3), settings.textDarkness) { settings.textDarkness = it }
-            }
-            Setting(stringResource(R.string.pages), null) {
-                Choices(
-                    listOf(stringResource(R.string.one_at_a_time), stringResource(R.string.continuous)),
-                    listOf(1, 0),
-                    if (settings.paged) 1 else 0,
-                ) { settings.paged = it == 1 }
             }
             Setting(stringResource(R.string.show_page_number), null) {
                 Choices(
