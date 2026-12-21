@@ -202,6 +202,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
             .also { it.setTapMenu(true) }  // a centre tap shows or hides the reading chrome
     }
     var status by remember { mutableStateOf<Int?>(null) }
+    var openStartNs by remember { mutableStateOf(0L) }
     var password by remember { mutableStateOf<String?>(null) }
     var passwordWrong by remember { mutableStateOf(false) }
     var openAttempt by remember { mutableIntStateOf(0) }
@@ -253,6 +254,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
     // Opening reads the file off the main thread. A password that fails leaves the canvas as it was and
     // dialog; a right one replaces the document, so the same canvas serves every retry.
     LaunchedEffect(uri, password, openAttempt) {
+        openStartNs = System.nanoTime()
         status = withContext(Dispatchers.IO) {
             openDescriptor(context, uri)?.use { pfd -> canvas.open(pfd.fd, password) } ?: -1
         }
@@ -304,6 +306,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
             loadPercent = s[20].toInt()
             if (s[5] > 0f && s[16] > 0f) {
                 contentShown = true
+                android.util.Log.i("LaminaReader", "first tile: %.0f ms after open".format((System.nanoTime() - openStartNs) / 1_000_000.0))
                 break
             }
             delay(200)
