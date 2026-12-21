@@ -57,6 +57,7 @@ struct Recorder : Backend {
     uint32_t next = 1;
     int frames = 0, fills = 0, draws = 0, destroyed = 0;
     float gamma = 1, saturation = 1;
+    int invert = 0;
     uint32_t createTexture(int w, int h, const void* px) override {
         const auto* p = static_cast<const uint32_t*>(px);
         Texture t{w, h, p[size_t(h / 2) * size_t(w) + size_t(w / 2)], {}};
@@ -86,6 +87,7 @@ struct Recorder : Backend {
         gamma = g;
         saturation = s;
     }
+    void setInvert(int on) override { invert = on; }
     void end() override { lastDraws = frameDraws; }
 };
 
@@ -586,6 +588,43 @@ TEST_CASE("canvas renders tiles and composes them") {
     CHECK(s.tiles_cached > 0);
     CHECK(s.tiles_rendered >= s.tiles_cached);
     CHECK_EQ(s.first_visible_page, 0);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("night mode invert reaches the backend on LCD and never on e-paper") {
+    const std::string path =
+        writeTemp("lpr_canvas_invert.pdf", lpr::test::makePdf(3, "Night", 612, 792, "0 g 72 72 300 20 re f"));
+    Fixture f;
+    lpr_canvas_resize(f.canvas, 600, 800);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, path.c_str(), nullptr), LPR_OK);
+    int64_t t = 1'000'000'000;
+    lpr_canvas_display d;
+    lpr_canvas_display_init(&d);
+    d.invert = 1;
+    lpr_canvas_set_display(f.canvas, &d);
+    f.settle(t);
+    CHECK_EQ(f.rec->invert, 1);
+    CHECK_EQ(f.rec->clear, 0xFF121212u);  // night background around the pages
+    // E-paper ignores invert: no night mode on e-ink.
+    d.epaper = 1;
+    d.invert = 1;
+    lpr_canvas_set_display(f.canvas, &d);
+    f.settle(t);
+    CHECK_EQ(f.rec->invert, 0);
+    CHECK_EQ(f.rec->clear, 0xFFFFFFFFu);
+    // Back to LCD without invert.
+    d.epaper = 0;
+    d.invert = 0;
+    lpr_canvas_set_display(f.canvas, &d);
+    f.settle(t);
+    CHECK_EQ(f.rec->invert, 0);
+    CHECK_EQ(f.rec->clear, 0xFFE8E8ECu);
+    // A shell built against the older display struct (no invert field) is accepted: invert is off.
+    d.invert = 1;
+    d.size = offsetof(lpr_canvas_display, invert);
+    lpr_canvas_set_display(f.canvas, &d);
+    f.settle(t);
+    CHECK_EQ(f.rec->invert, 0);
     std::filesystem::remove(path);
 }
 

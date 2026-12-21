@@ -124,6 +124,8 @@ typedef struct lpr_canvas_display {
     float text_darkness;     /* 0 = as rendered, up to 3 = darkest (thin lines and grey text darker)      */
     float saturation;        /* 1 = as rendered; above 1 for colour e-paper                               */
     int preview_interval_ms; /* e-paper: least time between previews while fingers move; 0 = default    */
+    int invert;              /* night mode: tiles drawn inverted (1 - rgb per texel) in the shader, no CPU
+                                cost; e-paper ignores it                                                  */
 } lpr_canvas_display;
 
 void lpr_canvas_display_init(lpr_canvas_display* display);

@@ -55,6 +55,7 @@
     <string name="pages">Pages</string>
     <string name="one_at_a_time">One at a time</string>
     <string name="double_page">Double page</string>
+    <string name="night">Night</string>
     <string name="continuous">Continuous</string>
     <string name="show_page_number">Show page number</string>
     <string name="refresh_mode_hint">The screen\'s update mode for this app (speed or quality) is set in the device\'s own e-paper settings.</string>

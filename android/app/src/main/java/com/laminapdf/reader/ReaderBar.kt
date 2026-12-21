@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,9 +40,9 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * Floating reading bar of the LCD viewer: page slider, zoom out/in, fit and the current zoom. It shows
- * with the reading menu (centre tap) and moves out of the way while reading. Bookmark and night-mode
- * controls join this row in their issues.
+ * Floating reading bar of the LCD viewer: page slider, zoom out/in, fit, the current zoom, night mode and
+ * the dimming slider. It shows with the reading menu (centre tap) and moves out of the way while reading.
+ * The bookmark control joins this row in its issue.
  */
 @Composable
 fun ReaderBar(
@@ -48,6 +51,10 @@ fun ReaderBar(
     pageCount: Int,
     onGoToPage: (Int) -> Unit,
     onPage: (Int) -> Unit,
+    nightMode: Boolean,
+    onNightToggle: () -> Unit,
+    brightness: Int,
+    onBrightness: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // While the bar is shown, follow the canvas: zoom in device pixels per point (stats[13]) and the page
@@ -92,6 +99,21 @@ fun ReaderBar(
                 modifier = Modifier.weight(1f).height(56.dp),
                 ink = colors.onSurface,
                 track = colors.outlineVariant,
+            )
+            TextButton(onClick = onNightToggle) {
+                Text(
+                    stringResource(R.string.night),
+                    color = if (nightMode) colors.primary else colors.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = if (nightMode) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
+            // Dims the page with a scrim over the canvas (0..80 %), not the screen's brightness.
+            Slider(
+                value = brightness / 100f,
+                onValueChange = { onBrightness((it * 100f).roundToInt().coerceIn(0, 80)) },
+                valueRange = 0f..0.8f,
+                modifier = Modifier.width(140.dp).padding(end = 8.dp),
             )
         }
     }

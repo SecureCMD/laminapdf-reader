@@ -116,7 +116,7 @@ class MainActivity : ComponentActivity() {
         pending = documentFrom(intent)
         val settings = ReaderSettings(this)
         setContent {
-            MaterialTheme {
+            ReaderTheme {
                 var document by remember { mutableStateOf(pending) }
                 var showSettings by remember { mutableStateOf(false) }
                 LaunchedEffect(pending) { if (pending != null) document = pending }
@@ -221,7 +221,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
     val wide = LocalConfiguration.current.screenWidthDp >= 840  // expanded width: the sheet docks beside the page
 
     // Display settings go to the canvas whenever they change.
-    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.spread, settings.turnWith, view) {
+    LaunchedEffect(epaper, settings.fullRefreshEvery, settings.textDarkness, settings.paged, settings.spread, settings.turnWith, settings.nightMode, view) {
         canvas.setDisplay(
             epaper = epaper,
             fullRefreshEvery = settings.fullRefreshEvery,
@@ -229,6 +229,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
             textDarkness = if (epaper) settings.textDarkness.toFloat() else 0f,
             saturation = 1f,
             previewMs = Epaper.tuning.previewMs,
+            invert = settings.nightMode && !epaper,  // PDF night mode; e-paper ignores it
         )
         canvas.setPaged(settings.paged)
         canvas.setSpread(!epaper && settings.spread)  // a tablet LCD reading mode; e-paper stays single page
@@ -394,15 +395,15 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
             canvas.release()
         }
     }
-    // Immersion: reading has no system bars; they come back with a swipe from the edge or with the reading
-    // menu. E-paper keeps them hidden even with its menu open.
-    DisposableEffect(epaper, menu, activity) {
+    // Immersion: the system bars stay hidden; a swipe from the edge brings them back for a moment. Showing
+    // them with the menu on Android 8 moves the SurfaceView's layer under the running app, so they are not
+    // brought back by the menu (the e-paper screen has always worked this way).
+    DisposableEffect(activity) {
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (controller != null) {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (epaper || !menu) controller.hide(WindowInsetsCompat.Type.systemBars())
-            else controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.hide(WindowInsetsCompat.Type.systemBars())
         }
         onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
@@ -443,48 +444,24 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
     BackHandler {
         when {
             searchOpen -> closeSearch()
+            goToOpen -> goToOpen = false
             epaperSettings -> { epaperSettings = false; canvas.refresh(full = true) }
             contents && (epaper || !wide) -> { contents = false; if (epaper) canvas.refresh(full = true) }
+            !epaper && wide && contents -> contents = false  // the docked sheet closes first
             epaper && menu -> closeMenu()
             !epaper && !menu -> menu = true  // the first back shows the chrome
             else -> onClose()                // with the chrome shown, back returns to the library
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color.White)) {
-        if (!epaper && menu) {
-            ViewerTopBar(
-                title = title,
-                onBack = onClose,
-                onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
-                onSearch = { if (searchOpen) closeSearch() else searchOpen = true },
-                onSettings = onSettings,
-                page = page,
-                pageCount = pageCount,
-                onGoTo = { goToOpen = true },
-            )
-        }
-        Row(Modifier.weight(1f)) {
-            if (!epaper && wide && contents) {
-                ContentsSheet(
-                    tree, section, ::pick,
-                    thumbnails = thumbnails, pageCount = pageCount,
-                    onPickPage = { p -> canvas.goToPage(p); page = canvas.currentPage },
-                )
-            }
-            Box(Modifier.weight(1f).fillMaxHeight()) {
+    // The canvas fills the screen in every mode; the reading chrome and the contents sheet overlay it
+    // instead of resizing it (a SurfaceView that changes size leaves its hole and layer misplaced).
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Box(Modifier.fillMaxSize()) {
                 AndroidView(factory = { ctx -> CanvasView(ctx, canvas).also { view = it } }, modifier = Modifier.fillMaxSize())
-                if (!epaper && !wide && contents) {
-                    // Modal side sheet: a scrim over the page closes it.
-                    Box(
-                        Modifier.fillMaxSize().background(Color(0x52000000))
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { contents = false },
-                    )
-                    ContentsSheet(
-                        tree, section, ::pick,
-                        thumbnails = thumbnails, pageCount = pageCount,
-                        onPickPage = { p -> canvas.goToPage(p); page = canvas.currentPage; contents = false },
-                    )
+                // Dimming: a scrim over the page (0..80 %), not the screen's brightness; e-paper keeps its contrast.
+                if (!epaper && settings.brightness > 0) {
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = settings.brightness / 100f)))
                 }
                 when (status) {
                     null, NativeCanvas.STATUS_OK -> {}
@@ -503,7 +480,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
                             if (loadPercent > 0) stringResource(R.string.rendering_page_progress, page + 1, pageCount, loadPercent)
                             else stringResource(R.string.rendering_page, page + 1, pageCount),
                             Modifier.padding(top = 12.dp),
-                            color = Color(0xFF666666),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -543,6 +520,10 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
                         pageCount = pageCount,
                         onGoToPage = { canvas.goToPage(it); page = canvas.currentPage },
                         onPage = { page = it },
+                        nightMode = settings.nightMode,
+                        onNightToggle = { settings.nightMode = !settings.nightMode },
+                        brightness = settings.brightness,
+                        onBrightness = { settings.brightness = it },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
@@ -556,7 +537,7 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
                     EpaperContents(tree, section, ::pick, onClose = { contents = false; canvas.refresh(full = true) })
                 }
                 if (epaperSettings) {
-                    SettingsScreen(settings, onClose = { epaperSettings = false; menu = false; canvas.refresh(full = true) })
+                    SettingsScreen(settings, onClose = { epaperSettings = false; menu = false; canvas.refresh(full = true) }, epaper = true)
                 }
                 if (goToOpen) {
                     GoToPageDialog(
@@ -583,10 +564,41 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, onClose: () -> Unit, onSe
                         onNext = { if (hits.isNotEmpty()) openHit(if (hitIndex + 1 < hits.size) hitIndex + 1 else 0) },
                         onClose = ::closeSearch,
                         modifier = Modifier.align(Alignment.TopStart).fillMaxHeight()
+                            .then(if (!epaper) Modifier.statusBarsPadding().padding(top = 56.dp) else Modifier)
                             .width(if (wide) 380.dp else 320.dp),
                     )
                 }
+        }
+        // Contents on LCD: docked beside the page or over a scrim; the canvas keeps its size underneath.
+        if (!epaper && contents) {
+            if (!wide) {
+                Box(
+                    Modifier.fillMaxSize().background(Color(0x52000000))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { contents = false },
+                )
             }
+            ContentsSheet(
+                tree, section, ::pick,
+                thumbnails = thumbnails, pageCount = pageCount,
+                onPickPage = { p ->
+                    canvas.goToPage(p)
+                    page = canvas.currentPage
+                    if (!wide) contents = false
+                },
+                modifier = Modifier.statusBarsPadding().padding(top = 56.dp),  // below the top bar
+            )
+        }
+        if (!epaper && menu) {
+            ViewerTopBar(
+                title = title,
+                onBack = onClose,
+                onContents = if (outline.items.isNotEmpty()) ({ contents = !contents }) else null,
+                onSearch = { if (searchOpen) closeSearch() else searchOpen = true },
+                onSettings = onSettings,
+                page = page,
+                pageCount = pageCount,
+                onGoTo = { goToOpen = true },
+            )
         }
     }
 }
@@ -604,7 +616,9 @@ private fun ViewerTopBar(
     onGoTo: (() -> Unit)? = null,
 ) {
     Row(
-        Modifier.fillMaxWidth().background(Color.White).statusBarsPadding().height(56.dp),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().height(56.dp)
+            // The bar sits over the page: taps on it must not reach the canvas through its empty areas.
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextButton(onClick = onBack) { Text("‹ " + stringResource(R.string.library), fontSize = 16.sp) }
@@ -645,7 +659,7 @@ private fun GoToPageDialog(
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            Modifier.width(300.dp).background(Color.White).padding(16.dp)
+            Modifier.width(300.dp).background(MaterialTheme.colorScheme.surface).padding(16.dp)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         ) {
             Text(stringResource(R.string.go_to_page), fontSize = 16.sp, fontWeight = FontWeight.Medium)
@@ -657,7 +671,7 @@ private fun GoToPageDialog(
                 placeholder = { Text("1 – $pageCount", fontSize = 13.sp) },
             )
             if (label.isNotEmpty()) {
-                Text(stringResource(R.string.page_label, label), fontSize = 13.sp, color = Color(0xFF5B6470))
+                Text(stringResource(R.string.page_label, label), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onClose) { Text(stringResource(R.string.close)) }
@@ -736,7 +750,7 @@ private fun SearchPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier.background(Color.White).padding(8.dp)) {
+    Column(modifier.background(MaterialTheme.colorScheme.surface).padding(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = query,
@@ -761,11 +775,11 @@ private fun SearchPanel(
             itemsIndexed(hits) { i, hit ->
                 Column(
                     Modifier.fillMaxWidth()
-                        .background(if (i == current) Color(0xFFE6EEFC) else Color.White)
+                        .background(if (i == current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
                         .clickable { onPick(i) }
                         .padding(vertical = 6.dp, horizontal = 4.dp),
                 ) {
-                    Text("p. ${hit.page + 1}", fontSize = 11.sp, color = Color(0xFF5B6470))
+                    Text("p. ${hit.page + 1}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     HighlightedSnippet(hit.snippet, hit.offset, hit.length)
                 }
             }
@@ -775,12 +789,13 @@ private fun SearchPanel(
 
 @Composable
 private fun HighlightedSnippet(snippet: String, offset: Int, length: Int) {
-    val annotated = remember(snippet, offset, length) {
+    val accent = MaterialTheme.colorScheme.primary
+    val annotated = remember(snippet, offset, length, accent) {
         val start = utf8CharIndex(snippet, offset)
         val end = maxOf(start, utf8CharIndex(snippet, offset + length))
         buildAnnotatedString {
             append(snippet.substring(0, start))
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color(0xFF1D5BD6))) {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = accent)) {
                 append(snippet.substring(start, end))
             }
             append(snippet.substring(end))
@@ -811,7 +826,7 @@ private fun utf8CharIndex(s: String, byteIndex: Int): Int {
 @Composable
 private fun Message(text: String) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Text(text, Modifier.background(Color.White).padding(16.dp))
+        Text(text, Modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp))
     }
 }
 

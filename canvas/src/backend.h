@@ -32,6 +32,9 @@ public:
         (void)gamma;
         (void)saturation;
     }
+    // Night mode: textured draws invert their colour channels (the premultiplied alpha stays); solid fills
+    // are not affected.
+    virtual void setInvert(int on) { (void)on; }
     virtual void end() = 0;
 };
 

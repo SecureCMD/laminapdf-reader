@@ -58,8 +58,8 @@ internal val Target = 72.dp
 /** A plain clickable with no ripple or other animation. */
 internal fun Modifier.press(onClick: () -> Unit) = clickable(interactionSource = null, indication = null, onClick = onClick)
 
-internal fun Modifier.ruleBelow() = drawBehind {
-    drawLine(Ink, Offset(0f, size.height - Rule.toPx() / 2), Offset(size.width, size.height - Rule.toPx() / 2), Rule.toPx())
+internal fun Modifier.ruleBelow(color: Color = Ink) = drawBehind {
+    drawLine(color, Offset(0f, size.height - Rule.toPx() / 2), Offset(size.width, size.height - Rule.toPx() / 2), Rule.toPx())
 }
 
 internal fun Modifier.ruleAbove() = drawBehind {
@@ -129,9 +129,9 @@ fun EpaperMenu(
 }
 
 @Composable
-internal fun MenuButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun MenuButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = Ink) {
     Box(modifier.fillMaxHeight().heightIn(min = Target).press(onClick).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-        Text(text, color = Ink, fontSize = 18.sp, maxLines = 1)
+        Text(text, color = color, fontSize = 18.sp, maxLines = 1)
     }
 }
 
@@ -178,30 +178,44 @@ internal fun PageSlider(
 }
 
 @Composable
-internal fun Setting(title: String, hint: String?, content: @Composable () -> Unit) {
+internal fun Setting(
+    title: String,
+    hint: String?,
+    content: @Composable () -> Unit,
+    titleColor: Color = Ink,
+    hintColor: Color = Grey,
+    ruleColor: Color = Faint,
+) {
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-        Text(title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-        if (hint != null) Text(hint, color = Grey, fontSize = 16.sp)
+        Text(title, color = titleColor, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+        if (hint != null) Text(hint, color = hintColor, fontSize = 16.sp)
         Spacer(Modifier.height(10.dp))
         content()
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Faint))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(ruleColor))
     }
 }
 
-/** A segmented choice: the selected segment is solid black. */
+/** A segmented choice: the selected segment is solid ink. */
 @Composable
-internal fun Choices(labels: List<String>, values: List<Int>, selected: Int, onSelect: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().height(64.dp).border(Rule, Ink)) {
+internal fun Choices(
+    labels: List<String>,
+    values: List<Int>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    ink: Color = Ink,
+    paper: Color = Paper,
+) {
+    Row(Modifier.fillMaxWidth().height(64.dp).border(Rule, ink)) {
         labels.forEachIndexed { i, label ->
             val on = values[i] == selected
             Box(
-                Modifier.weight(1f).fillMaxHeight().background(if (on) Ink else Paper).press { onSelect(values[i]) },
+                Modifier.weight(1f).fillMaxHeight().background(if (on) ink else paper).press { onSelect(values[i]) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, color = if (on) Paper else Ink, fontSize = 18.sp, maxLines = 1)
+                Text(label, color = if (on) paper else ink, fontSize = 18.sp, maxLines = 1)
             }
-            if (i < labels.size - 1) Box(Modifier.width(Rule).fillMaxHeight().background(Ink))
+            if (i < labels.size - 1) Box(Modifier.width(Rule).fillMaxHeight().background(ink))
         }
     }
 }

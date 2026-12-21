@@ -23,6 +23,8 @@ class ReaderSettings(context: Context) {
     var textDarkness by intPref("text_darkness", 1)
     var paged by boolPref("paged", true)
     var spread by boolPref("spread", false)
+    var nightMode by boolPref("night_mode", false)
+    var brightness by intPref("brightness", 0)
     var showPageNumber by boolPref("show_page_number", true)
     var debugOverlay by boolPref("debug_overlay", false)
 

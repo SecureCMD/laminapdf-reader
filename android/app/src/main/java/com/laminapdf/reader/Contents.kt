@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,12 +52,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-// Design tokens (light theme).
-private val Accent = Color(0xFF1D5BD6)
-private val AccentWeak = Color(0xFFE6EEFC)
-private val TextMain = Color(0xFF1B1F24)
-private val TextSoft = Color(0xFF5B6470)
 
 /**
  * Which items of an outline are expanded: those the document opens by default, plus the ancestors of the
@@ -103,6 +98,7 @@ class OutlineTree(val items: List<OutlineItem>) {
 /** The outline as a tree that scrolls: rows indented by depth, the current section highlighted. */
 @Composable
 fun ContentsList(tree: OutlineTree, current: Int, onPick: (OutlineItem) -> Unit, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
     val rows = tree.visible()
     val state = rememberLazyListState()
     // Opens to the current section and scrolls it into view (when the section changes, too).
@@ -120,7 +116,7 @@ fun ContentsList(tree: OutlineTree, current: Int, onPick: (OutlineItem) -> Unit,
             val enabled = item.page >= 0
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .background(if (selected) AccentWeak else Color.Transparent)
+                    .background(if (selected) cs.primaryContainer else Color.Transparent)
                     .clickable(enabled = enabled, role = Role.Button) { onPick(item) }
                     .alpha(if (enabled) 1f else 0.38f)
                     .padding(start = (8 + 16 * item.depth).dp, end = 16.dp),
@@ -132,7 +128,7 @@ fun ContentsList(tree: OutlineTree, current: Int, onPick: (OutlineItem) -> Unit,
                         Modifier.width(40.dp).heightIn(min = 48.dp).clickable(role = Role.Button) { tree.toggle(i) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(if (open) "▾" else "▸", color = TextSoft, fontSize = 18.sp)
+                        Text(if (open) "▾" else "▸", color = cs.onSurfaceVariant, fontSize = 18.sp)
                     }
                 } else {
                     Spacer(Modifier.width(40.dp))
@@ -140,7 +136,7 @@ fun ContentsList(tree: OutlineTree, current: Int, onPick: (OutlineItem) -> Unit,
                 Text(
                     item.title,
                     Modifier.weight(1f).padding(vertical = 10.dp),
-                    color = if (selected) Accent else TextMain,
+                    color = if (selected) cs.primary else cs.onSurface,
                     fontSize = 15.sp,
                     fontWeight = if (item.depth == 0) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 2,
@@ -149,7 +145,7 @@ fun ContentsList(tree: OutlineTree, current: Int, onPick: (OutlineItem) -> Unit,
                 Text(
                     item.label,
                     Modifier.padding(start = 12.dp),
-                    color = if (selected) Accent else TextSoft,
+                    color = if (selected) cs.primary else cs.onSurfaceVariant,
                     fontSize = 14.sp,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                     maxLines = 1,
@@ -170,7 +166,11 @@ fun ContentsSheet(
     pageCount: Int = 0,
     onPickPage: ((Int) -> Unit)? = null,
 ) {
-    Column(modifier.width(320.dp).fillMaxHeight().background(Color.White)) {
+    val cs = MaterialTheme.colorScheme
+    Column(modifier.width(320.dp).fillMaxHeight().background(cs.surface).clickable(
+        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+        indication = null,
+    ) {}) {
         if (thumbnails != null && onPickPage != null && pageCount > 0) {
             val version = thumbnails.version  // recomposes as thumbnails finish rendering
             LazyRow(
@@ -183,9 +183,9 @@ fun ContentsSheet(
                         if (bmp != null) {
                             Image(bmp.asImageBitmap(), contentDescription = null, modifier = Modifier.height(120.dp))
                         } else {
-                            Box(Modifier.height(120.dp).width(84.dp).background(Color(0xFFE8E8EC)))
+                            Box(Modifier.height(120.dp).width(84.dp).background(cs.surfaceVariant))
                         }
-                        Text("${p + 1}", fontSize = 11.sp, color = TextSoft)
+                        Text("${p + 1}", fontSize = 11.sp, color = cs.onSurfaceVariant)
                     }
                 }
             }
@@ -193,7 +193,7 @@ fun ContentsSheet(
         Text(
             stringResource(R.string.outline),
             Modifier.padding(start = 24.dp, top = 16.dp, bottom = 8.dp),
-            color = TextSoft,
+            color = cs.onSurfaceVariant,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
         )

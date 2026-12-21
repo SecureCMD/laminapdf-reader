@@ -41,8 +41,10 @@ using namespace lpr::canvas;
 namespace {
 
 constexpr uint32_t kBackground = 0xFFE8E8EC;           // around the pages
+constexpr uint32_t kNightBackground = 0xFF121212;      // around the pages in night mode
 constexpr uint32_t kEpaperBackground = 0xFFFFFFFF;     // e-paper: no grey band to flash
 constexpr uint32_t kPaper = 0xFFFFFFFF;                // a page whose tiles are not ready
+constexpr uint32_t kPaperNight = 0xFF000000;           // paper behind the tiles in night mode (inverted white)
 constexpr size_t kTrimEngineBytes = size_t(16) << 20;  // decoded images kept per document under pressure
 constexpr double kUploadBudgetBaseMs = 2.5;            // at least one tile per frame is uploaded
 constexpr double kUploadBudgetHeadroomMs = 8.0;        // frames well under the vsync budget: upload more
@@ -576,22 +578,29 @@ void lpr_canvas_display_init(lpr_canvas_display* d) {
 }
 
 void lpr_canvas_set_display(lpr_canvas* c, const lpr_canvas_display* d) {
-    if (!c || !d || d->size < sizeof(lpr_canvas_display)) return;
+    // The struct grows at the end: a shell built against an older header is still accepted, its new
+    // fields at 0 (invert off).
+    if (!c || !d || d->size < offsetof(lpr_canvas_display, invert)) return;
+    lpr_canvas_display nd;
+    std::memset(&nd, 0, sizeof nd);
+    std::memcpy(&nd, d, std::min<size_t>(d->size, sizeof nd));
     {
         std::lock_guard<std::mutex> lock(c->inputMutex);
         const bool wasEpaper = c->display.epaper != 0;
-        c->display = *d;
-        c->display.text_darkness = std::clamp(d->text_darkness, 0.f, 3.f);
-        c->display.saturation = std::clamp(d->saturation > 0 ? d->saturation : 1.f, 0.f, 3.f);
-        c->display.full_refresh_every = std::max(0, d->full_refresh_every);
+        c->display = nd;
+        c->display.size = sizeof nd;
+        c->display.text_darkness = std::clamp(nd.text_darkness, 0.f, 3.f);
+        c->display.saturation = std::clamp(nd.saturation > 0 ? nd.saturation : 1.f, 0.f, 3.f);
+        c->display.full_refresh_every = std::max(0, nd.full_refresh_every);
+        c->display.invert = nd.invert != 0 ? 1 : 0;
         // E-paper: no motion. Every update must be final content, so no fling and no zoom animation.
-        c->camera.flingEnabled = !d->epaper;
-        c->camera.zoomDuration = d->epaper ? 0 : 0.22;
+        c->camera.flingEnabled = !nd.epaper;
+        c->camera.zoomDuration = nd.epaper ? 0 : 0.22;
         // E-paper opens the menu with a centre tap by itself; elsewhere the shell asks for it and a display
         // change keeps that request.
-        c->camera.tapMenu = d->epaper != 0 || c->tapMenuWanted;
+        c->camera.tapMenu = nd.epaper != 0 || c->tapMenuWanted;
         c->refreshWanted = true;
-        if (wasEpaper != (d->epaper != 0)) c->fullWanted = true;
+        if (wasEpaper != (nd.epaper != 0)) c->fullWanted = true;
     }
     if (c->options.wake) c->options.wake(c->options.wake_user);
 }
@@ -1145,6 +1154,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
         if (highlightOnPage >= 0) highlight = c->highlightQuads;
     }
     const bool epaper = display.epaper != 0;
+    const bool invert = !epaper && display.invert != 0;  // night mode; e-paper ignores it
     const bool still = !animating && !touching;
     size_t uploaded = uploadTiles(c, uploadBudgetMs(c, epaper));
 
@@ -1303,9 +1313,11 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
     if (present && c->backend) {
         // The first GL call of a frame may wait for a free buffer (vsync back-pressure): not counted as work.
         const auto beginStart = std::chrono::steady_clock::now();
-        c->backend->begin(cam.viewWidth(), cam.viewHeight(), epaper ? kEpaperBackground : kBackground);
+        c->backend->begin(cam.viewWidth(), cam.viewHeight(),
+                          epaper ? kEpaperBackground : (invert ? kNightBackground : kBackground));
         waitMs = msSince(beginStart);
         c->backend->setTone(1.f + kDarknessGamma * display.text_darkness, display.saturation);
+        c->backend->setInvert(invert ? 1 : 0);
     }
     std::vector<std::pair<TileKey, uint32_t>> drawList;
     for (int i = first; i <= last; ++i) {
@@ -1333,7 +1345,7 @@ unsigned lpr_canvas_draw(lpr_canvas* c, int64_t frameTimeNs) {
                         }
             }
         }
-        if (present && c->backend && !provisionalCover) c->backend->fillRect(x, y, w, h, kPaper);
+        if (present && c->backend && !provisionalCover) c->backend->fillRect(x, y, w, h, invert ? kPaperNight : kPaper);
         // Everything cached for this page that is on screen, coarse first so that sharper tiles cover it.
         drawList.clear();
         for (auto& [k, t] : c->gpu) {
