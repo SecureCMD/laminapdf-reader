@@ -17,7 +17,7 @@ settings:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Manual
     CODE_SIGNING_ALLOWED: "NO"
-    MARKETING_VERSION: "0.1"
+    MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   LaminaReader:
@@ -41,6 +41,7 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         INFOPLIST_FILE: Reader/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: LaminaPDF Reader
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 SECURE CODE METADYNAMICS SL"
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
