@@ -155,8 +155,12 @@ JNIEXPORT void JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeDestroy(JNIE
     delete b;
 }
 
-JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeOpenFd(JNIEnv*, jobject, jlong h, jint fd) {
-    return lpr_canvas_open_fd(bridge(h)->canvas, fd, nullptr);
+JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativeOpenFd(JNIEnv* env, jobject, jlong h, jint fd,
+                                                                          jstring password) {
+    const char* pwd = password ? env->GetStringUTFChars(password, nullptr) : nullptr;
+    const int status = lpr_canvas_open_fd(bridge(h)->canvas, fd, pwd);
+    if (pwd) env->ReleaseStringUTFChars(password, pwd);
+    return status;
 }
 
 JNIEXPORT jint JNICALL Java_com_laminapdf_reader_NativeCanvas_nativePageCount(JNIEnv*, jobject, jlong h) {

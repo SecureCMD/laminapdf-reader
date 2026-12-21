@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.mutableStateListOf
@@ -60,6 +62,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.stringResource
@@ -192,6 +196,9 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
             .also { it.setTapMenu(true) }  // a centre tap shows or hides the reading chrome
     }
     var status by remember { mutableStateOf<Int?>(null) }
+    var password by remember { mutableStateOf<String?>(null) }
+    var passwordWrong by remember { mutableStateOf(false) }
+    var openAttempt by remember { mutableIntStateOf(0) }
     var view by remember { mutableStateOf<CanvasView?>(null) }
     var page by remember { mutableIntStateOf(0) }
     var pageCount by remember { mutableIntStateOf(0) }
@@ -237,12 +244,18 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
         page = canvas.currentPage
     }
     LaunchedEffect(fingerprint) { bookmarks.open(fingerprint) }
-    LaunchedEffect(uri) {
-        // Opening reads the file: off the main thread.
-        status = withContext(Dispatchers.IO) { openDescriptor(context, uri)?.use { pfd -> canvas.open(pfd.fd) } ?: -1 }
-        if (status == NativeCanvas.STATUS_OK) fingerprint = withContext(Dispatchers.IO) { canvas.fingerprint() }
-        pageCount = canvas.pageCount
-        page = canvas.currentPage
+    // Opening reads the file off the main thread. A password that fails leaves the canvas as it was and
+    // dialog; a right one replaces the document, so the same canvas serves every retry.
+    LaunchedEffect(uri, password, openAttempt) {
+        status = withContext(Dispatchers.IO) {
+            openDescriptor(context, uri)?.use { pfd -> canvas.open(pfd.fd, password) } ?: -1
+        }
+        passwordWrong = status == NativeCanvas.STATUS_PASSWORD && password != null
+        if (status == NativeCanvas.STATUS_OK) {
+            fingerprint = withContext(Dispatchers.IO) { canvas.fingerprint() }
+            pageCount = canvas.pageCount
+            page = canvas.currentPage
+        }
         android.util.Log.i("LaminaReader", "open $uri: status $status, $pageCount pages, e-paper $epaper")
     }
     /** Adds a bookmark on the page on screen at its current point and zoom, or removes its bookmark. */
@@ -508,7 +521,15 @@ private fun Viewer(uri: Uri, settings: ReaderSettings, recents: RecentsStore, on
                 }
                 when (status) {
                     null, NativeCanvas.STATUS_OK -> {}
-                    NativeCanvas.STATUS_PASSWORD -> Message(stringResource(R.string.open_password))
+                    NativeCanvas.STATUS_PASSWORD -> PasswordDialog(
+                        wrong = passwordWrong,
+                        onSubmit = { pwd ->
+                            passwordWrong = false
+                            password = pwd
+                            openAttempt++
+                        },
+                        onCancel = onClose,
+                    )
                     else -> Message(stringResource(R.string.open_failed))
                 }
                 // No clickable modifier: touches must keep reaching the CanvasView underneath. No page
@@ -688,6 +709,50 @@ private fun ViewerTopBar(
         if (onSearch != null) TextButton(onClick = onSearch) { Text(stringResource(R.string.search), fontSize = 16.sp) }
         if (onContents != null) TextButton(onClick = onContents) { Text(stringResource(R.string.contents), fontSize = 16.sp) }
         if (onSettings != null) TextButton(onClick = onSettings) { Text(stringResource(R.string.settings), fontSize = 16.sp) }
+    }
+}
+
+/** Asks for the password of an encrypted document; a wrong one shows an error and asks again. */
+@Composable
+private fun PasswordDialog(wrong: Boolean, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    Box(
+        Modifier.fillMaxSize().background(Color(0x52000000))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+    ) {
+        // Near the top: the keyboard never covers the field and its buttons in either orientation.
+        Column(
+            Modifier.align(Alignment.TopCenter).padding(top = 72.dp).width(360.dp)
+                .background(MaterialTheme.colorScheme.surface).padding(16.dp)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        ) {
+            Text(stringResource(R.string.password_title), fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (text.isNotEmpty()) onSubmit(text) }),
+                isError = wrong,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                placeholder = { Text(stringResource(R.string.password_hint), fontSize = 13.sp) },
+            )
+            if (wrong) {
+                Text(
+                    stringResource(R.string.password_wrong),
+                    Modifier.padding(top = 4.dp),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { if (text.isNotEmpty()) onSubmit(text) }, enabled = text.isNotEmpty()) {
+                    Text(stringResource(R.string.open))
+                }
+            }
+        }
     }
 }
 

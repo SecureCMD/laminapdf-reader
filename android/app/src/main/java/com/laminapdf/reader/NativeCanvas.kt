@@ -40,7 +40,8 @@ class NativeCanvas(
     var onMatch: ((page: Int, matchIndex: Int, matchCount: Int, snippet: String, offset: Int, length: Int) -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun open(fd: Int): Int = nativeOpenFd(handle, fd)
+    /** Opens the document; password null when the file is not encrypted. */
+    fun open(fd: Int, password: String? = null): Int = nativeOpenFd(handle, fd, password)
     val pageCount: Int get() = nativePageCount(handle)
 
     // Render thread.
@@ -200,7 +201,7 @@ class NativeCanvas(
         diskCacheLimit: Long,
     ): Long
     private external fun nativeDestroy(handle: Long)
-    private external fun nativeOpenFd(handle: Long, fd: Int): Int
+    private external fun nativeOpenFd(handle: Long, fd: Int, password: String?): Int
     private external fun nativePageCount(handle: Long): Int
     private external fun nativeGpuAttach(handle: Long, contextLost: Boolean): Int
     private external fun nativeGpuDetach(handle: Long, contextLost: Boolean)

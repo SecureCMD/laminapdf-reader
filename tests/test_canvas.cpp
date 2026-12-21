@@ -994,6 +994,38 @@ TEST_CASE("e-paper presents final frames only, previews while fingers move") {
     std::filesystem::remove(path);
 }
 
+TEST_CASE("a protected document rejects wrong passwords and opens on retry, replacing the document") {
+    const std::string plain = writeTemp("lpr_canvas_plain.pdf", lpr::test::makePdf(3, "Plain", 612, 792, "0 g 72 72 200 20 re f"));
+    const std::string encrypted = std::string(LPR_TESTDATA_DIR) + "/pdfs/lamina-test-encrypted.pdf";
+    Fixture f;
+    lpr_canvas_resize(f.canvas, 600, 800);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, plain.c_str(), nullptr), LPR_OK);
+    CHECK_EQ(lpr_canvas_page_count(f.canvas), 3);
+    // No password and a wrong password: the password status, and the open document stays as it was.
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, encrypted.c_str(), nullptr), LPR_ERR_PASSWORD);
+    CHECK_EQ(lpr_canvas_page_count(f.canvas), 3);
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, encrypted.c_str(), "not-it"), LPR_ERR_PASSWORD);
+    CHECK_EQ(lpr_canvas_page_count(f.canvas), 3);
+    // The right password on the same canvas opens it and replaces the previous document.
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, encrypted.c_str(), "secret"), LPR_OK);
+    CHECK_EQ(lpr_canvas_page_count(f.canvas), 30);
+    int64_t t = 1'000'000'000;
+    f.settle(t);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 0);
+    // Outline and remembered view work as on any other document.
+    lpr_outline* o = nullptr;
+    CHECK_EQ(lpr_canvas_outline(f.canvas, &o), LPR_OK);
+    CHECK(lpr_outline_count(o) >= 30);
+    lpr_outline_close(o);
+    lpr_canvas_set_paged(f.canvas, 1);
+    CHECK_EQ(lpr_canvas_set_pos(f.canvas, 7, 0, 0, 0), LPR_OK);
+    CHECK_EQ(lpr_canvas_current_page(f.canvas), 7);
+    // Opening another document replaces it again.
+    CHECK_EQ(lpr_canvas_open_file(f.canvas, plain.c_str(), nullptr), LPR_OK);
+    CHECK_EQ(lpr_canvas_page_count(f.canvas), 3);
+    std::filesystem::remove(plain);
+}
+
 TEST_CASE("contents: the outline with its targets, going to a section and the section being read") {
     using lpr::test::OutlineSpec;
     const std::vector<OutlineSpec> items = {
